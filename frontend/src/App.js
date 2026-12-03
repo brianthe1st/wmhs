@@ -1,12 +1,14 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import LandingPage from './components/LandingPage';
 import AuthPage from './components/AuthPage';
 import Layout   from './components/shared/Layout';
 import { Spinner } from './components/shared/UI';
+import { MyClassroomsPage } from './components/shared/ClassroomPage';
 
-import { AdminDashboard, AdminClasses, AdminTeachers, AdminStudents, AdminAnnouncements, AdminPasswordReset, AdminPromotion, AdminActivity } from './components/admin/AdminPages';
-import { TeacherDashboard, TeacherModules, TeacherAssignments, TeacherGrading, TeacherMaterials, TeacherAnnouncements, TeacherReports, ChangePassword } from './components/teacher/TeacherPages';
-import { StudentDashboard, StudentMyWork, StudentMaterials, StudentAnnouncements, StudentResults } from './components/student/StudentPages';
+import { AdminDashboard, AdminClasses, AdminTeachers, AdminStudents, AdminAnnouncements, AdminPromotion, AdminActivity } from './components/admin/AdminPages';
+import { TeacherDashboard, TeacherGrading, TeacherReports, ChangePassword } from './components/teacher/TeacherPages';
+import { StudentDashboard, StudentMyWork, StudentAnnouncements, StudentResults } from './components/student/StudentPages';
 
 import { NotificationProvider } from './context/NotificationContext';
 import { TimeProvider } from './context/TimeContext';
@@ -14,21 +16,63 @@ import { TimeProvider } from './context/TimeContext';
 function Portal() {
   const { currentUser, loading } = useAuth();
   const [activePage, setActivePage] = useState('dashboard');
+  const [selectedModuleId, setSelectedModuleId] = useState(null);
+  const [classroomTab, setClassroomTab] = useState('stream');
+  const [showLanding, setShowLanding] = useState(true);
+  const [authMode, setAuthMode] = useState('login');
+
+  // Show the landing page again whenever someone signs out.
+  useEffect(() => {
+    if (!currentUser) {
+      setShowLanding(true);
+      setSelectedModuleId(null);
+      setClassroomTab('stream');
+      setActivePage('dashboard');
+    }
+  }, [currentUser]);
+
+  const openClassroom = (moduleId, tab = 'stream') => {
+    setClassroomTab(tab || 'stream');
+    setSelectedModuleId(moduleId);
+    setActivePage('classroom');
+    window.scrollTo(0, 0);
+  };
+
+  const handleNavClick = (key) => {
+    setSelectedModuleId(null);
+    setClassroomTab('stream');
+    setActivePage(key);
+  };
+
+  const handleNotificationSelect = (item) => {
+    if (item.moduleId && (currentUser.role === 'student' || currentUser.role === 'teacher')) {
+      openClassroom(item.moduleId, item.tab || 'stream');
+    } else if (item.page) {
+      setSelectedModuleId(null);
+      setActivePage(item.page);
+      window.scrollTo(0, 0);
+    }
+  };
 
   if (loading) {
     return (
-      <div style={{ minHeight:'100vh', display:'flex', alignItems:'center', justifyContent:'center', background:'#f0f7ff' }}>
+      <div className="app-shell" style={{ alignItems:'center', justifyContent:'center' }}>
         <Spinner />
       </div>
     );
   }
 
-  if (!currentUser) return <AuthPage />;
+  if (!currentUser) {
+    if (showLanding) {
+      return <LandingPage onEnter={(mode) => { setAuthMode(mode); setShowLanding(false); }} />;
+    }
+    return <AuthPage initialMode={authMode} onBack={() => setShowLanding(true)} />;
+  }
 
   // A temporary password (set by the office) must be replaced before anything else is usable.
   if (currentUser.must_change_password) {
     return (
-      <div style={{ minHeight:'100vh', background:'#f0f7ff', paddingTop:'env(safe-area-inset-top,0px)' }}>
+      <div className="app-shell" style={{ paddingTop:'env(safe-area-inset-top,0px)' }}>
         <ChangePassword forced />
       </div>
     );
@@ -42,7 +86,6 @@ function Portal() {
         case 'teachers':      return <AdminTeachers />;
         case 'students':      return <AdminStudents />;
         case 'announcements': return <AdminAnnouncements />;
-        case 'reset-password': return <AdminPasswordReset />;
         case 'promotion':     return <AdminPromotion setActivePage={setActivePage} />;
         case 'activity':      return <AdminActivity />;
         case 'password':      return <ChangePassword />;
@@ -51,33 +94,30 @@ function Portal() {
     }
     if (currentUser.role === 'teacher') {
       switch (activePage) {
-        case 'dashboard':     return <TeacherDashboard setActivePage={setActivePage} />;
-        case 'mymodules':     return <TeacherModules />;
-        case 'assignments':   return <TeacherAssignments />;
+        case 'dashboard':     return <TeacherDashboard setActivePage={setActivePage} onOpenClassroom={openClassroom} />;
+        case 'classroom':     return <MyClassroomsPage selectedModuleId={selectedModuleId} setSelectedModuleId={setSelectedModuleId} initialTab={classroomTab} />;
         case 'grading':       return <TeacherGrading />;
-        case 'materials':     return <TeacherMaterials />;
-        case 'announcements': return <TeacherAnnouncements />;
         case 'reports':       return <TeacherReports />;
         case 'password':      return <ChangePassword />;
-        default:              return <TeacherDashboard setActivePage={setActivePage} />;
+        default:              return <TeacherDashboard setActivePage={setActivePage} onOpenClassroom={openClassroom} />;
       }
     }
     if (currentUser.role === 'student') {
       switch (activePage) {
-        case 'dashboard':     return <StudentDashboard setActivePage={setActivePage} />;
+        case 'dashboard':     return <StudentDashboard setActivePage={setActivePage} onOpenClassroom={openClassroom} />;
+        case 'classroom':     return <MyClassroomsPage selectedModuleId={selectedModuleId} setSelectedModuleId={setSelectedModuleId} initialTab={classroomTab} />;
         case 'mywork':        return <StudentMyWork />;
-        case 'materials':     return <StudentMaterials />;
         case 'announcements': return <StudentAnnouncements />;
         case 'results':       return <StudentResults />;
         case 'password':      return <ChangePassword />;
-        default:              return <StudentDashboard setActivePage={setActivePage} />;
+        default:              return <StudentDashboard setActivePage={setActivePage} onOpenClassroom={openClassroom} />;
       }
     }
     return null;
   };
 
   return (
-    <Layout activePage={activePage} setActivePage={setActivePage}>
+    <Layout activePage={activePage} setActivePage={setActivePage} onNavClick={handleNavClick} onNotificationSelect={handleNotificationSelect}>
       {renderPage()}
     </Layout>
   );

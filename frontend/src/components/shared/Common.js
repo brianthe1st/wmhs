@@ -53,9 +53,9 @@ export function TempPasswordModal({ who, password, onClose }) {
   return (
     <Modal title="Temporary password" onClose={onClose} width={440}>
       <Notice tone="warn">Shown only once. Give it to <b>{who}</b> in person. They will be asked to choose their own password the first time they sign in.</Notice>
-      <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', gap:10, background:'#f0f7ff',
-        border:'1px dashed #185fa5', borderRadius:10, padding:'14px 16px', marginBottom:14 }}>
-        <code style={{ fontSize:24, fontWeight:700, letterSpacing:'2px', color:'#0c447c', wordBreak:'break-all' }}>{password}</code>
+      <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', gap:10, background:'var(--blue-soft)',
+        border:'1px dashed var(--blue)', borderRadius:10, padding:'14px 16px', marginBottom:14 }}>
+        <code style={{ fontSize:24, fontWeight:700, letterSpacing:'2px', color:'var(--blue-dark)', wordBreak:'break-all' }}>{password}</code>
         <CopyBtn text={password}/>
       </div>
       <Btn onClick={onClose} style={{ width:'100%' }}>Done</Btn>
@@ -63,7 +63,7 @@ export function TempPasswordModal({ who, password, onClose }) {
   );
 }
 
-const roleColor = { admin:'#fcebeb', teacher:'#e1f5ee', student:'#eeedfe' };
+const roleColor = { admin:'var(--tint-red)', teacher:'var(--tint-green)', student:'var(--tint-purple)' };
 
 // Thread of replies + a box to add one. replies: [{id, body, created_at, author_name, author_role}]
 export function ReplyThread({ replies = [], onSend, placeholder = 'Write a reply…' }) {
@@ -76,17 +76,17 @@ export function ReplyThread({ replies = [], onSend, placeholder = 'Write a reply
     try { await onSend(text.trim()); setText(''); } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
   return (
-    <div style={{ marginTop:10, borderTop:'0.5px solid #e2e8f0', paddingTop:10 }}>
+    <div style={{ marginTop:10, borderTop:'0.5px solid var(--line)', paddingTop:10 }}>
       {replies.map(r => (
-        <div key={r.id} style={{ background: roleColor[r.author_role] || '#f8fafc', borderRadius:8, padding:'8px 12px', marginBottom:6 }}>
-          <div style={{ fontSize:12, fontWeight:600, color:'#334155' }}>
+        <div key={r.id} style={{ background: roleColor[r.author_role] || 'var(--surface-2)', borderRadius:8, padding:'8px 12px', marginBottom:6 }}>
+          <div style={{ fontSize:12, fontWeight:600, color:'var(--text)' }}>
             {r.author_name || r.student_name}{r.author_role && r.author_role !== 'student' ? ` · ${r.author_role}` : ''}
-            <span style={{ fontWeight:400, color:'#94a3b8', marginLeft:8 }}>{fmtDate(r.created_at)}</span>
+            <span style={{ fontWeight:400, color:'var(--faint)', marginLeft:8 }}>{fmtDate(r.created_at)}</span>
           </div>
-          <div style={{ fontSize:13, color:'#1e293b', marginTop:2, whiteSpace:'pre-wrap', wordBreak:'break-word' }}>{r.body}</div>
+          <div style={{ fontSize:13, color:'var(--text)', marginTop:2, whiteSpace:'pre-wrap', wordBreak:'break-word' }}>{r.body}</div>
         </div>
       ))}
-      {err && <div style={{ fontSize:12, color:'#791f1f', marginBottom:6 }}>{err}</div>}
+      {err && <div style={{ fontSize:12, color:'var(--danger)', marginBottom:6 }}>{err}</div>}
       <Textarea value={text} onChange={e => setText(e.target.value)} placeholder={placeholder} rows={2} maxLength={1000}/>
       <Btn size="sm" onClick={send} loading={busy} disabled={!text.trim()}>Reply</Btn>
     </div>
@@ -128,9 +128,9 @@ export function YearSelect({ value, onChange, label = 'Academic year' }) {
   ];
   return (
     <div style={{ marginBottom: 14 }}>
-      {label && <label style={{ display:'block', fontSize:12, fontWeight:600, color:'#475569', marginBottom:5, textTransform:'uppercase', letterSpacing:'.4px' }}>{label}</label>}
+      {label && <label style={{ display:'block', fontSize:12, fontWeight:600, color:'var(--muted)', marginBottom:5, textTransform:'uppercase', letterSpacing:'.4px' }}>{label}</label>}
       <select value={value} onChange={e => onChange(e.target.value)}
-        style={{ width:'100%', padding:'9px 12px', borderRadius:8, fontSize:14, border:'1.5px solid #e2e8f0', background:'#fff' }}>
+        className="ui-select">
         {opts.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select>
     </div>

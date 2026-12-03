@@ -23,7 +23,7 @@ router.get('/', requireAdmin, async (req, res) => {
       LEFT JOIN replies r ON r.announcement_id=a.id
       WHERE  a.scope='school'
       GROUP  BY a.id, u.name, u.role
-      ORDER  BY a.created_at DESC
+      ORDER  BY a.created_at DESC, a.id DESC
       LIMIT  200
     `);
     res.json({ announcements: rows });

@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="description" content="World Mission High School Portal" />
-    <meta name="theme-color" content="#185fa5" />
+    <meta name="theme-color" content="#12213a" />
     <meta name="google-site-verification" content="o92y1o-ZPdwoBnKjUDGM6MowhPTIr9QfWW6ZoIbsSnY" />
     <link rel="icon" href="%PUBLIC_URL%/logo-512.png?v=6" />
     <link rel="apple-touch-icon" href="%PUBLIC_URL%/logo-512.png?v=6" />
@@ -14,70 +14,125 @@
     <meta name="apple-mobile-web-app-title" content="WMHS Portal" />
     <meta name="mobile-web-app-capable" content="yes" />
     <title>WMHS Portal</title>
+    <script>
+      // Apply the saved theme before first paint to avoid a flash.
+      try {
+        var t = localStorage.getItem('wmhs-theme');
+        if (t !== 'light' && t !== 'dark') {
+          t = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        }
+        document.documentElement.dataset.theme = t;
+      } catch (e) {}
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
     <style>
-      *{box-sizing:border-box;margin:0;padding:0}
-      html{-webkit-text-size-adjust:100%}
-      body{font-family:'Segoe UI',system-ui,sans-serif;background:#f0f7ff;color:#0f172a}
-      #root{min-height:100vh}
-      button,input,select,textarea{font-family:inherit}
-      :root{--blue:#185fa5;--blue-dark:#0c447c;--safe-b:env(safe-area-inset-bottom,0px);--safe-t:env(safe-area-inset-top,0px)}
+      *, *::before, *::after { box-sizing: border-box; }
+      html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
+      body { margin: 0; font-family: 'Inter', 'Segoe UI', system-ui, sans-serif; background: #f6f8fb; color: #16213a; -webkit-font-smoothing: antialiased; }
+      [data-theme='dark'] body { background: #0b0f17; color: #e2e8f0; }
+      h1, h2, h3, h4 { font-family: 'Plus Jakarta Sans', 'Inter', 'Segoe UI', system-ui, sans-serif; }
+      button, input, select, textarea { font-family: inherit; }
+      button { -webkit-tap-highlight-color: transparent; }
+      ::selection { background: #dbe9f8; color: #12213a; }
+      [data-theme='dark'] ::selection { background: #24364d; color: #e9edf3; }
+      :root {
+        --blue: #185fa5;
+        --blue-dark: #0c447c;
+        --line: #e4e9f0;
+        --surface: #ffffff;
+        --surface-2: #f8fafc;
+        --muted: #64748b;
+        --focus: rgba(24, 95, 165, .22);
+        --safe-b: env(safe-area-inset-bottom, 0px);
+        --safe-t: env(safe-area-inset-top, 0px);
+      }
+      [data-theme='dark'] {
+        --blue: #3b82f6;
+        --blue-dark: #60a5fa;
+        --line: rgba(148, 163, 184, 0.16);
+        --surface: #111827;
+        --surface-2: #192233;
+        --muted: #94a3b8;
+        --focus: rgba(59, 130, 246, .40);
+      }
+      #root { min-height: 100vh; min-height: 100dvh; }
 
-      /* ── App shell: desktop = sidebar, mobile = top bar + bottom tabs ── */
-      .app-shell{display:flex;min-height:100vh;min-height:100dvh}
-      .app-main{flex:1;min-width:0}
-      .mobile-only{display:none !important}
-      .desktop-only{display:flex}
+      .app-shell { display: flex; min-height: 100vh; min-height: 100dvh; background: #f6f8fb; }
+      [data-theme='dark'] .app-shell { background: #0b0f17; }
+      .app-main { flex: 1; min-width: 0; background: transparent; }
+      .mobile-only { display: none !important; }
+      .desktop-only { display: flex; }
 
-      /* ── Auth: two equal halves ── */
-      .auth-split{display:flex;min-height:100vh;min-height:100dvh;width:100%}
-      .auth-left{flex:1 1 50%;background:#0c2b54;background:linear-gradient(160deg, #071933 0%, #0c2b54 55%, #10376d 100%);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:48px 40px;text-align:center}
-      .auth-right{flex:1 1 50%;background:#fff;display:flex;align-items:center;justify-content:center;padding:40px 32px;overflow-y:auto}
-      .auth-form-wrap{width:100%;max-width:400px}
+      ::-webkit-scrollbar { width: 10px; height: 10px; }
+      ::-webkit-scrollbar-track { background: transparent; }
+      ::-webkit-scrollbar-thumb { background: #cbd8e8; border: 3px solid transparent; background-clip: content-box; border-radius: 99px; }
+      ::-webkit-scrollbar-thumb:hover { background: #9fb4cf; border: 3px solid transparent; background-clip: content-box; }
+      [data-theme='dark'] ::-webkit-scrollbar-thumb { background: #3a424e; border: 3px solid transparent; background-clip: content-box; }
+      [data-theme='dark'] ::-webkit-scrollbar-thumb:hover { background: #525c6a; border: 3px solid transparent; background-clip: content-box; }
 
-      @media print{.desktop-only,.mobile-only,.calendar-fab,button{display:none !important}.app-main{padding:0 !important}body{background:#fff}}
+      .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+      :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 
-      /* ── Tables / wide content scroll inside their own box, never the whole page ── */
-      .table-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+      @media print {
+        .desktop-only, .mobile-only, .calendar-fab, button { display: none !important; }
+        .app-main { padding: 0 !important; background: #fff !important; }
+        body { background: #fff !important; }
+      }
 
       @media (max-width: 768px) {
-        .desktop-only{display:none !important}
-        .mobile-only{display:flex !important}
+        .desktop-only { display: none !important; }
+        .mobile-only { display: flex !important; }
 
-        .app-main{padding-bottom:calc(64px + var(--safe-b))}
-        .mobile-topbar{position:sticky;top:0;z-index:100;background:#fff;border-bottom:1px solid #e2e8f0;
-          padding:calc(10px + var(--safe-t)) 16px 10px;align-items:center;gap:10px}
-        .mobile-tabbar{position:fixed;left:0;right:0;bottom:0;z-index:200;background:#fff;border-top:1px solid #e2e8f0;
-          padding:6px 4px calc(6px + var(--safe-b));justify-content:space-around}
-        .mobile-tab{flex:1;min-width:0;border:none;background:none;display:flex;flex-direction:column;align-items:center;gap:2px;
-          padding:6px 2px;font-size:11px;color:#64748b;cursor:pointer;position:relative;min-height:48px;border-radius:10px}
-        .mobile-tab .ico{font-size:21px;line-height:1}
-        .mobile-tab.active{color:#185fa5;font-weight:600;background:#e6f1fb}
-        .sheet-backdrop{position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:300}
-        .sheet{position:fixed;left:0;right:0;bottom:0;z-index:310;background:#fff;border-radius:18px 18px 0 0;
-          padding:14px 16px calc(16px + var(--safe-b));max-height:80vh;overflow-y:auto}
-        .sheet-item{display:flex;align-items:center;gap:14px;width:100%;border:none;background:none;text-align:left;
-          padding:14px 8px;font-size:15px;border-radius:10px;cursor:pointer;color:#0f172a;min-height:48px}
-        .sheet-item.active{background:#e6f1fb;color:#185fa5;font-weight:600}
+        .app-main { padding-bottom: calc(64px + var(--safe-b)); }
+        .mobile-topbar {
+          position: sticky; top: 0; z-index: 100; background: var(--surface);
+          border-bottom: 1px solid var(--line);
+          padding: calc(10px + var(--safe-t)) 16px 10px; align-items: center; gap: 10px;
+        }
+        .mobile-tabbar {
+          position: fixed; left: 0; right: 0; bottom: 0; z-index: 200; background: var(--surface);
+          border-top: 1px solid var(--line);
+          padding: 6px 4px calc(6px + var(--safe-b)); justify-content: space-around;
+        }
+        .mobile-tab {
+          flex: 1; min-width: 0; border: none; background: none; display: flex; flex-direction: column;
+          align-items: center; gap: 3px; padding: 6px 2px; font-size: 10px; color: var(--muted);
+          cursor: pointer; position: relative; min-height: 50px; border-radius: 10px; font-weight: 600;
+        }
+        .mobile-tab .ico { font-size: 21px; line-height: 1; }
+        .mobile-tab.active { color: var(--blue-dark); font-weight: 700; background: var(--surface-2); }
+        .sheet-backdrop { position: fixed; inset: 0; background: rgba(15,23,42,.42); z-index: 300; }
+        .sheet {
+          position: fixed; left: 0; right: 0; bottom: 0; z-index: 310; background: var(--surface);
+          border-radius: 16px 16px 0 0; padding: 16px 16px calc(18px + var(--safe-b));
+          max-height: 82vh; overflow-y: auto;
+        }
+        .sheet-item {
+          display: flex; align-items: center; gap: 14px; width: 100%; border: none; background: none;
+          text-align: left; padding: 13px 9px; font-size: 14px; border-radius: 9px;
+          cursor: pointer; color: inherit; min-height: 48px; font-weight: 600;
+        }
+        .sheet-item.active { background: var(--surface-2); color: var(--blue-dark); }
 
-        .modal-backdrop{align-items:flex-end !important;padding:0 !important}
-        .modal-content{width:100% !important;max-width:none !important;margin:0 !important;border-radius:18px 18px 0 0 !important;
-          max-height:92vh !important;overflow-y:auto !important}
-        .page-container{padding:16px 14px !important}
-        .section-header{flex-direction:column !important;align-items:stretch !important;gap:12px !important}
-        .section-action,.section-action button{width:100% !important}
-        .calendar-fab{bottom:calc(76px + var(--safe-b)) !important;right:14px !important}
-        input,select,textarea{font-size:16px !important}   /* stops iOS zoom-on-focus */
-        .grid-auto{grid-template-columns:1fr !important}
-        .stat-grid{grid-template-columns:repeat(2,1fr) !important}
+        .modal-backdrop { align-items: flex-end !important; padding: 0 !important; }
+        .modal-content { width: 100% !important; max-width: none !important; margin: 0 !important; border-radius: 16px 16px 0 0 !important; max-height: 92vh !important; }
+        .calendar-fab { bottom: calc(76px + var(--safe-b)) !important; right: 14px !important; }
+        input, select, textarea { font-size: 16px !important; }
+        .grid-auto { grid-template-columns: 1fr !important; }
+        .stat-grid { grid-template-columns: repeat(2, 1fr) !important; }
 
-        /* Auth on phones: blue top half, white bottom half */
-        .auth-split{flex-direction:column}
-        .auth-left{flex:0 0 50vh;flex-basis:50dvh;min-height:240px;padding:calc(24px + var(--safe-t)) 20px 20px}
-        .auth-right{flex:1 1 auto;align-items:flex-start;padding:28px 20px calc(28px + var(--safe-b));overflow-y:visible}
-        .auth-left .auth-title{font-size:20px !important}
-        .auth-left .auth-motto{font-size:13px !important}
+        .auth-split { flex-direction: column; }
+        .auth-left { flex: 0 0 46vh; flex-basis: 46dvh; max-width: none; min-height: 220px; padding: calc(24px + var(--safe-t)) 20px 20px; }
+        .auth-right { flex: 1 1 auto; align-items: flex-start; padding: 24px 16px calc(28px + var(--safe-b)); overflow-y: visible; }
+        .auth-left .auth-title { font-size: 24px !important; }
+        .auth-left .auth-motto { font-size: 13px !important; }
+        .auth-top-actions { top: calc(14px + var(--safe-t)); left: 16px; right: 16px; }
       }
-      @media (max-height:520px) and (max-width:768px){ .auth-left{flex-basis:auto;min-height:0;padding-top:16px;padding-bottom:16px} }
+      @media (max-height: 520px) and (max-width: 768px) {
+        .auth-left { flex-basis: auto; min-height: 0; padding-top: 16px; padding-bottom: 16px; }
+      }
     </style>
   </head>
   <body>

@@ -6,6 +6,7 @@ const { validate, uuidParams, isUuid, paging } = require('../middleware/validate
 const { materialUpload, runUpload, withFileType, removeStoredFile } = require('../middleware/upload');
 const { now } = require('../utils/serverTime');
 const { currentYear } = require('../utils/years');
+const { programmeName, moduleCode } = require('../db/curriculum');
 const { visibleAnnouncement, addReply } = require('../utils/access');
 const { toCSV } = require('../utils/csv');
 
@@ -44,7 +45,11 @@ router.get('/modules', async (req, res) => {
   try {
     const { rows } = await pool.query(`
       SELECT m.*, c.name AS class_name, c.level, c.stream,
-             COUNT(DISTINCT u.id) AS student_count
+             COUNT(DISTINCT u.id) AS student_count,
+             (
+               SELECT ARRAY_AGG(sm.name ORDER BY sm.name)
+               FROM modules sm WHERE sm.class_id = c.id
+             ) AS sibling_names
       FROM   modules m
       JOIN   classes c ON c.id = m.class_id
       LEFT JOIN users u ON u.class_id = c.id AND u.role='student' AND u.status='active'
@@ -52,7 +57,12 @@ router.get('/modules', async (req, res) => {
       GROUP  BY m.id, c.id
       ORDER  BY c.level, c.stream, m.name
     `, [req.user.id]);
-    res.json({ modules: rows });
+    const modules = rows.map(({ sibling_names, ...m }) => ({
+      ...m,
+      code: moduleCode(m, m.name, sibling_names || []),
+      programme: programmeName(m.stream),
+    }));
+    res.json({ modules });
   } catch (err) {
     res.status(500).json({ error: 'Could not fetch modules.' });
   }
@@ -68,15 +78,15 @@ router.get('/work-items', async (req, res) => {
     let yearClause = '';
     if (!y.all) { params.push(y.id); yearClause = 'AND w.year_id = $2'; }
     const { rows } = await pool.query(`
-      SELECT w.*, m.name AS module_name, c.name AS class_name,
+      SELECT w.*, m.name AS module_name, c.name AS class_name, c.level, c.stream,
              COUNT(DISTINCT s.id) AS submission_count
       FROM   work_items w
       JOIN   modules m   ON m.id = w.module_id
       JOIN   classes c   ON c.id = w.class_id
       LEFT JOIN submissions s ON s.work_item_id = w.id
       WHERE  m.teacher_id = $1 ${yearClause}
-      GROUP  BY w.id, m.name, c.name
-      ORDER  BY w.created_at DESC
+      GROUP  BY w.id, m.name, c.name, c.level, c.stream
+      ORDER  BY w.created_at DESC, w.id DESC
       LIMIT  500
     `, params);
     res.json({ workItems: rows });
@@ -89,16 +99,24 @@ router.get('/work-items', async (req, res) => {
 router.post('/work-items',
   [
     body('moduleId').isUUID().withMessage('Valid moduleId required.'),
-    body('type').isIn(['assignment','quiz']).withMessage('Type must be assignment or quiz.'),
+    body('type').optional().isIn(['assignment','quiz']).withMessage('Type must be assignment or quiz.'),
     body('title').trim().isLength({ min: 2, max: 200 }).withMessage('Title required (2–200 chars).'),
     body('instructions').optional({ nullable: true }).isLength({ max: 5000 }).withMessage('Instructions too long (max 5000).'),
+    body('task').optional({ nullable: true }).isLength({ max: 5000 }).withMessage('Task too long (max 5000).'),
     body('maxScore').optional({ nullable: true, checkFalsy: true }).isInt({ min: 1, max: 1000 }).withMessage('maxScore must be 1–1000.'),
+    body('revealAnswers').optional().isBoolean().withMessage('revealAnswers must be true or false.'),
+    body('showScoreImmediately').optional().isBoolean().withMessage('showScoreImmediately must be true or false.'),
+    body('durationMinutes').optional({ nullable: true, checkFalsy: true }).isInt({ min: 1, max: 600 }).withMessage('durationMinutes must be 1–600 minutes.'),
     optDate('deadline'), optDate('openAt'), optDate('closeAt'),
   ],
   validate,
   async (req, res) => {
     try {
-      const { moduleId, type, title, instructions, deadline, openAt, closeAt, maxScore } = req.body;
+      const { moduleId, title, instructions, task, deadline, openAt, closeAt, maxScore } = req.body;
+      const type = req.body.type || 'assignment';
+      const revealAnswers = req.body.revealAnswers !== undefined ? Boolean(req.body.revealAnswers) : true;
+      const showScoreImmediately = req.body.showScoreImmediately !== undefined ? Boolean(req.body.showScoreImmediately) : true;
+      const durationMinutes = req.body.durationMinutes ? parseInt(req.body.durationMinutes, 10) : null;
       if (!await ownsModule(req.user.id, moduleId)) {
         return res.status(403).json({ error: 'You do not teach this module.' });
       }
@@ -111,11 +129,13 @@ router.post('/work-items',
       ]);
       const { rows } = await pool.query(
         `INSERT INTO work_items
-           (module_id, class_id, type, title, instructions, max_score, deadline, open_at, close_at, created_by, created_at, year_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+           (module_id, class_id, type, title, instructions, task, max_score, deadline, open_at, close_at,
+            reveal_answers, show_score_immediately, duration_minutes, created_by, created_at, year_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
          RETURNING *`,
-        [moduleId, modRows[0].class_id, type, title, instructions || null,
-         maxScore || 20, deadline || null, openAt || null, closeAt || null, req.user.id, now(), year ? year.id : null]
+        [moduleId, modRows[0].class_id, type, title, instructions || null, task || null,
+         maxScore || 20, deadline || null, openAt || null, closeAt || null,
+         revealAnswers, showScoreImmediately, durationMinutes, req.user.id, now(), year ? year.id : null]
       );
       res.status(201).json({ workItem: rows[0] });
     } catch (err) {
@@ -124,12 +144,16 @@ router.post('/work-items',
   }
 );
 
-// PATCH /api/teacher/work-items/:id   (edit title, instructions, dates, max score)
+// PATCH /api/teacher/work-items/:id   (edit title, instructions, dates, max score, reveal flags)
 router.patch('/work-items/:id',
   [
     body('title').optional().trim().isLength({ min: 2, max: 200 }).withMessage('Title required (2–200 chars).'),
     body('instructions').optional({ nullable: true }).isLength({ max: 5000 }).withMessage('Instructions too long (max 5000).'),
+    body('task').optional({ nullable: true }).isLength({ max: 5000 }).withMessage('Task too long (max 5000).'),
     body('maxScore').optional().isInt({ min: 1, max: 1000 }).withMessage('maxScore must be 1–1000.'),
+    body('revealAnswers').optional().isBoolean().withMessage('revealAnswers must be true or false.'),
+    body('showScoreImmediately').optional().isBoolean().withMessage('showScoreImmediately must be true or false.'),
+    body('durationMinutes').optional({ nullable: true, checkFalsy: true }).isInt({ min: 1, max: 600 }).withMessage('durationMinutes must be 1–600 minutes.'),
     optDate('deadline'), optDate('openAt'), optDate('closeAt'),
   ],
   validate,
@@ -152,11 +176,15 @@ router.patch('/work-items/:id',
 
       const sets = [], vals = [];
       const add = (col, v) => { vals.push(v); sets.push(`${col}=$${vals.length}`); };
-      if (b.title !== undefined)        add('title', b.title);
-      if (b.instructions !== undefined) add('instructions', b.instructions || null);
-      if ('deadline' in b)              add('deadline', b.deadline || null);
-      if ('openAt' in b)                add('open_at', b.openAt || null);
-      if ('closeAt' in b)               add('close_at', b.closeAt || null);
+      if (b.title !== undefined)                add('title', b.title);
+      if (b.instructions !== undefined)         add('instructions', b.instructions || null);
+      if (b.task !== undefined)                 add('task', b.task || null);
+      if ('deadline' in b)                      add('deadline', b.deadline || null);
+      if ('openAt' in b)                        add('open_at', b.openAt || null);
+      if ('closeAt' in b)                       add('close_at', b.closeAt || null);
+      if (b.revealAnswers !== undefined)        add('reveal_answers', Boolean(b.revealAnswers));
+      if (b.showScoreImmediately !== undefined) add('show_score_immediately', Boolean(b.showScoreImmediately));
+      if ('durationMinutes' in b)               add('duration_minutes', b.durationMinutes ? parseInt(b.durationMinutes, 10) : null);
       if (b.maxScore !== undefined && w.type === 'assignment') {
         const { rows: mx } = await pool.query('SELECT MAX(score) AS m FROM submissions WHERE work_item_id=$1', [w.id]);
         if (mx[0].m !== null && Number(mx[0].m) > Number(b.maxScore)) {
@@ -175,6 +203,66 @@ router.patch('/work-items/:id',
     } catch (err) {
       console.error('Edit work item error:', err.message);
       res.status(500).json({ error: 'Could not update work item.' });
+    }
+  }
+);
+
+// POST /api/teacher/work-items/:id/reopen  (reopen exam/assignment for ALL unsubmitted students in the class)
+router.post('/work-items/:id/reopen',
+  [
+    body('durationMinutes').optional({ nullable: true, checkFalsy: true }).isInt({ min: 1, max: 600 }).withMessage('durationMinutes must be 1–600 minutes.'),
+    body('allowLate').optional().isBoolean().withMessage('allowLate must be true or false.'),
+    optDate('closeAt'),
+    optDate('deadline'),
+  ],
+  validate,
+  async (req, res) => {
+    try {
+      const w = await accessibleWorkItem(req.user, req.params.id);
+      if (!w || w.teacher_id !== req.user.id) return res.status(404).json({ error: 'Work item not found or not yours.' });
+      const year = await currentYear();
+      if (year && w.year_id !== year.id) return res.status(403).json({ error: 'Work from a past academic year is read-only.' });
+
+      const { rows: curRows } = await pool.query('SELECT open_at, close_at, deadline, duration_minutes FROM work_items WHERE id=$1', [w.id]);
+      const cur = curRows[0];
+      const b = req.body;
+      const serverNow = now();
+
+      // If teacher didn't pass a new closeAt and the old one already expired, clear it so the exam reopens cleanly.
+      let nextClose = 'closeAt' in b ? (b.closeAt || null) : cur.close_at;
+      if (!('closeAt' in b) && nextClose && new Date(nextClose) <= serverNow) {
+        nextClose = null;
+      }
+      if (nextClose && new Date(nextClose) <= serverNow) {
+        return res.status(422).json({ error: 'New closing time must be in the future.' });
+      }
+      const nextOpen = (cur.open_at && new Date(cur.open_at) > serverNow) ? serverNow : cur.open_at;
+      if (nextOpen && nextClose && new Date(nextClose) <= new Date(nextOpen)) {
+        return res.status(422).json({ error: 'Closing time must be after opening time.' });
+      }
+
+      const nextDuration = ('durationMinutes' in b)
+        ? (b.durationMinutes ? parseInt(b.durationMinutes, 10) : null)
+        : cur.duration_minutes;
+      const nextDeadline = ('deadline' in b) ? (b.deadline || null) : cur.deadline;
+      const allowLate = Boolean(b.allowLate);
+
+      const { rows } = await pool.query(
+        `UPDATE work_items
+            SET reopen_count = COALESCE(reopen_count, 0) + 1,
+                reopen_marks_late = $1,
+                duration_minutes = $2,
+                open_at = $3,
+                close_at = $4,
+                deadline = $5
+          WHERE id = $6
+          RETURNING *`,
+        [allowLate, nextDuration, nextOpen, nextClose, nextDeadline, w.id]
+      );
+      res.json({ workItem: rows[0] });
+    } catch (err) {
+      console.error('Reopen work item error:', err.message);
+      res.status(500).json({ error: 'Could not reopen work item.' });
     }
   }
 );
@@ -210,21 +298,38 @@ router.get('/questions/:workItemId', async (req, res) => {
   }
 });
 
-// POST /api/teacher/questions/:workItemId  (replace all questions)
+// POST /api/teacher/questions/:workItemId  (replace all questions — MCQ and/or open ended)
 router.post('/questions/:workItemId',
   [
-    body('questions').isArray({ min: 1, max: 100 }).withMessage('Add between 1 and 100 questions.'),
-    body('questions.*.questionText').isString().trim().isLength({ min: 1, max: 1000 }).withMessage('Every question needs text (max 1000 chars).'),
-    body('questions.*.options').isArray({ min: 2, max: 6 }).withMessage('Every question needs 2–6 options.'),
-    body('questions.*.options.*').isString().trim().isLength({ min: 1, max: 300 }).withMessage('Options cannot be empty (max 300 chars).'),
-    body('questions.*.correctOption').isInt({ min: 0, max: 5 }).withMessage('Choose the correct option.'),
+    body('questions').isArray({ max: 100 }).withMessage('Too many questions (max 100).'),
+    body('questions').custom((list) => {
+      if (!Array.isArray(list)) return false;
+      for (const q of list) {
+        if (!q || typeof q !== 'object') throw new Error('Invalid question.');
+        const text = String(q.questionText || '').trim();
+        if (text.length < 1 || text.length > 1000) throw new Error('Every question needs text (max 1000 chars).');
+        const kind = q.questionType === 'open' ? 'open' : 'mcq';
+        const pts = Number(q.points);
+        if (!Number.isInteger(pts) || pts < 1 || pts > 100) throw new Error('Marks must be between 1 and 100.');
+        if (kind === 'mcq') {
+          const raw = Array.isArray(q.options) ? q.options.map(o => String(o || '').trim()) : [];
+          const last = raw.reduce((acc, o, i) => o ? i : acc, -1);
+          const opts = raw.slice(0, last + 1);
+          if (opts.length < 2 || opts.length > 6 || opts.some(o => !o || o.length > 300)) {
+            throw new Error('Multiple-choice questions need 2–6 non-empty options.');
+          }
+          const correct = Number(q.correctOption);
+          if (!Number.isInteger(correct) || correct < 0 || correct >= opts.length) {
+            throw new Error('Choose the correct option.');
+          }
+        }
+      }
+      return true;
+    }),
   ],
   validate,
   async (req, res) => {
     const qsIn = req.body.questions;
-    if (qsIn.some(q => parseInt(q.correctOption, 10) >= q.options.length)) {
-      return res.status(422).json({ error: 'The correct option must be one of the listed options.' });
-    }
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
@@ -232,22 +337,34 @@ router.post('/questions/:workItemId',
         `SELECT w.id, w.type FROM work_items w JOIN modules m ON m.id=w.module_id
           WHERE w.id=$1 AND m.teacher_id=$2`, [req.params.workItemId, req.user.id]);
       if (wi.length === 0) { await client.query('ROLLBACK'); return res.status(403).json({ error: 'Not yours.' }); }
-      if (wi[0].type !== 'quiz') { await client.query('ROLLBACK'); return res.status(422).json({ error: 'Only quizzes have questions.' }); }
       const { rows: subs } = await client.query('SELECT 1 FROM submissions WHERE work_item_id=$1 LIMIT 1', [req.params.workItemId]);
       if (subs.length > 0) {
         await client.query('ROLLBACK');
-        return res.status(409).json({ error: 'Students have already submitted this quiz, so its questions can no longer change.' });
+        return res.status(409).json({ error: 'Students have already submitted, so the questions can no longer change.' });
       }
       await client.query('DELETE FROM questions WHERE work_item_id=$1', [req.params.workItemId]);
       const saved = [];
-      for (let i = 0; i < qsIn.length; i++) {
-        const q = qsIn[i];
+      const normalized = qsIn.map(q => {
+        const kind = q.questionType === 'open' ? 'open' : 'mcq';
+        const raw = (q.options || []).map(o => String(o || '').trim());
+        const last = raw.reduce((acc, o, i) => o ? i : acc, -1);
+        return { ...q, questionType: kind, options: raw.slice(0, last + 1), points: parseInt(q.points, 10) || 1 };
+      });
+      for (let i = 0; i < normalized.length; i++) {
+        const q = normalized[i];
+        const kind = q.questionType;
         const { rows } = await client.query(
-          `INSERT INTO questions (work_item_id, question_text, options, correct_option, order_index)
-           VALUES ($1,$2,$3,$4,$5) RETURNING *`,
-          [req.params.workItemId, q.questionText, JSON.stringify(q.options), parseInt(q.correctOption, 10), i]
+          `INSERT INTO questions (work_item_id, question_text, options, correct_option, question_type, points, order_index)
+           VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+          [req.params.workItemId, String(q.questionText).trim(),
+           JSON.stringify(kind === 'mcq' ? q.options : []),
+           kind === 'mcq' ? parseInt(q.correctOption, 10) : 0,
+           kind, parseInt(q.points, 10) || 1, i]
         );
         saved.push(rows[0]);
+      }
+      if (qsIn.length > 0 && wi[0].type === 'assignment') {
+        await client.query('UPDATE work_items SET task=NULL WHERE id=$1', [req.params.workItemId]);
       }
       await client.query('COMMIT');
       res.status(201).json({ questions: saved });
@@ -262,17 +379,66 @@ router.post('/questions/:workItemId',
 
 // ── SUBMISSIONS / GRADING ──────────────────────────────────────────────────────
 
-// GET /api/teacher/submissions?workItemId=&year=&limit=&offset=
+// GET /api/teacher/grading-summary?year=all|<id>  (default: current year)
+// Lightweight counts for the Grading board — no need to load every submission just to count it.
+router.get('/grading-summary', async (req, res) => {
+  try {
+    const y = await resolveYear(req);
+    const params = [req.user.id];
+    let yearClause = '';
+    if (!y.all) { params.push(y.id); yearClause = `AND w.year_id = $${params.length}`; }
+
+    const { rows: classes } = await pool.query(`
+      SELECT c.id, c.name, c.level, c.stream, c.created_at,
+             COUNT(DISTINCT u.id) FILTER (WHERE u.role='student' AND u.status='active') AS student_count,
+             COUNT(DISTINCT m.id) AS module_count
+      FROM   modules m
+      JOIN   classes c ON c.id = m.class_id
+      LEFT JOIN users u ON u.class_id = c.id
+      WHERE  m.teacher_id = $1
+      GROUP  BY c.id
+      ORDER  BY c.level DESC, c.created_at ASC, c.stream ASC
+    `, [req.user.id]);
+
+    const { rows: workItems } = await pool.query(`
+      SELECT w.id, w.class_id, w.module_id, w.title, w.type,
+             m.name AS module_name,
+             COUNT(s.id) AS submitted,
+             COUNT(s.id) FILTER (
+               WHERE s.graded_by IS NULL OR s.graded_by = 'partial'
+                   OR (s.score IS NULL AND s.graded_by <> 'system')
+             ) AS to_grade,
+             COUNT(s.id) FILTER (WHERE s.graded_by = 'system') AS auto_graded
+      FROM   work_items w
+      JOIN   modules m ON m.id = w.module_id AND m.teacher_id = $1
+      LEFT JOIN submissions s ON s.work_item_id = w.id
+      ${yearClause}
+      GROUP  BY w.id, m.name
+      ORDER  BY w.created_at DESC, w.id DESC
+    `, params);
+
+    res.json({ classes, workItems });
+  } catch (err) {
+    console.error('Grading summary error:', err.message);
+    res.status(500).json({ error: 'Could not fetch grading summary.' });
+  }
+});
+
+// GET /api/teacher/submissions?workItemId=&level=&stream=&year=&limit=&offset=
 router.get('/submissions', async (req, res) => {
   try {
-    const { workItemId } = req.query;
+    const { workItemId, level, stream } = req.query;
     if (workItemId !== undefined && !isUuid(workItemId)) return res.status(400).json({ error: 'Invalid workItemId.' });
+    if (level !== undefined && !/^\d{1,2}$/.test(String(level))) return res.status(400).json({ error: 'Invalid level.' });
+    if (stream !== undefined && !/^[A-Za-z0-9]{1,10}$/.test(String(stream))) return res.status(400).json({ error: 'Invalid stream.' });
     const { limit, offset } = paging(req, 300, 1000);
     const y = await resolveYear(req);
 
     const params = [req.user.id];
     let where = 'WHERE m.teacher_id = $1';
     if (workItemId) { params.push(workItemId); where += ` AND s.work_item_id=$${params.length}`; }
+    if (level)      { params.push(parseInt(level, 10)); where += ` AND c.level=$${params.length}`; }
+    if (stream)     { params.push(String(stream).toUpperCase()); where += ` AND UPPER(c.stream)=$${params.length}`; }
     if (!y.all)     { params.push(y.id);        where += ` AND w.year_id=$${params.length}`; }
     params.push(limit, offset);
 
@@ -281,14 +447,14 @@ router.get('/submissions', async (req, res) => {
              s.tag, s.feedback, s.graded_by, s.graded_at, s.duplicate_flag, s.is_late,
              s.file_name, s.file_type, s.file_size,
              u.name AS student_name, u.email AS student_email,
-             w.title AS work_title, w.type AS work_type, c.name AS class_name
+             w.title AS work_title, w.task AS work_task, w.type AS work_type, w.module_id, m.name AS module_name, c.name AS class_name, c.level, c.stream
       FROM   submissions s
       JOIN   users u      ON u.id = s.student_id
       JOIN   work_items w ON w.id = s.work_item_id
       JOIN   modules m    ON m.id = w.module_id
       JOIN   classes c    ON c.id = w.class_id
       ${where}
-      ORDER  BY s.submitted_at DESC
+      ORDER  BY s.submitted_at DESC, s.id DESC
       LIMIT  $${params.length - 1} OFFSET $${params.length}
     `, params);
     res.json({ submissions: rows, limit, offset, hasMore: rows.length === limit });
@@ -298,17 +464,45 @@ router.get('/submissions', async (req, res) => {
   }
 });
 
+// GET /api/teacher/submissions/:id/answers  (per-question answers for mixed work)
+router.get('/submissions/:id/answers', async (req, res) => {
+  try {
+    const { rows: check } = await pool.query(
+      `SELECT s.id FROM submissions s
+       JOIN work_items w ON w.id=s.work_item_id
+       JOIN modules m ON m.id=w.module_id
+       WHERE s.id=$1 AND m.teacher_id=$2`, [req.params.id, req.user.id]
+    );
+    if (check.length === 0) return res.status(403).json({ error: 'Submission not found or not yours.' });
+    const { rows } = await pool.query(
+      `SELECT q.id, q.question_text, q.question_type, q.options, q.correct_option, q.points,
+              a.selected_option, a.answer_text, a.points_earned
+       FROM   questions q
+       LEFT JOIN submission_answers a ON a.question_id=q.id AND a.submission_id=$1
+       WHERE  q.work_item_id=(SELECT work_item_id FROM submissions WHERE id=$1)
+       ORDER  BY q.order_index`, [req.params.id]
+    );
+    res.json({ answers: rows });
+  } catch (err) {
+    console.error('Submission answers error:', err.message);
+    res.status(500).json({ error: 'Could not fetch answers.' });
+  }
+});
+
 // PATCH /api/teacher/submissions/:id/grade   (score + optional tag + written feedback)
 router.patch('/submissions/:id/grade',
   [
-    body('score').isInt({ min: 0 }).withMessage('Score must be a non-negative integer.'),
+    body('score').optional({ nullable: true }).isInt({ min: 0 }).withMessage('Score must be a non-negative integer.'),
+    body('questionGrades').optional().isArray({ max: 100 }).withMessage('Invalid question grades.'),
+    body('questionGrades.*.questionId').optional().isUUID().withMessage('Invalid question.'),
+    body('questionGrades.*.points').optional().isInt({ min: 0, max: 100 }).withMessage('Invalid marks.'),
     body('tag').optional({ nullable: true }).isIn(['Incomplete','Wrong format','Missing parts','']).withMessage('Invalid tag.'),
     body('feedback').optional({ nullable: true }).isLength({ max: 2000 }).withMessage('Feedback is too long (max 2000 characters).'),
   ],
   validate,
   async (req, res) => {
     try {
-      const { score, tag, feedback } = req.body;
+      const { tag, feedback } = req.body;
       const { rows: check } = await pool.query(
         `SELECT s.id, s.max_score FROM submissions s
          JOIN work_items w ON w.id=s.work_item_id
@@ -317,6 +511,41 @@ router.patch('/submissions/:id/grade',
         [req.params.id, req.user.id]
       );
       if (check.length === 0) return res.status(403).json({ error: 'Submission not found or not yours.' });
+
+      let score = req.body.score;
+      const grades = Array.isArray(req.body.questionGrades) ? req.body.questionGrades : null;
+      if (grades) {
+        const { rows: questions } = await pool.query(
+          `SELECT q.id, q.question_type, q.points FROM questions q
+           WHERE q.work_item_id=(SELECT work_item_id FROM submissions WHERE id=$1)`, [req.params.id]
+        );
+        const byId = new Map(questions.map(q => [String(q.id), q]));
+        let openTotal = 0;
+        const updates = [];
+        for (const g of grades) {
+          const q = byId.get(String(g.questionId));
+          const pts = Number(g.points);
+          if (!q || q.question_type !== 'open' || !Number.isInteger(pts) || pts < 0 || pts > q.points) {
+            return res.status(422).json({ error: 'Invalid marks for one of the written answers.' });
+          }
+          openTotal += pts;
+          updates.push([g.questionId, pts]);
+        }
+        const { rows: auto } = await pool.query(
+          `SELECT COALESCE(SUM(points_earned), 0)::int AS n FROM submission_answers
+           WHERE submission_id=$1 AND selected_option IS NOT NULL`, [req.params.id]
+        );
+        score = Number(auto[0].n) + openTotal;
+        for (const [qid, pts] of updates) {
+          await pool.query(
+            `UPDATE submission_answers SET points_earned=$1 WHERE submission_id=$2 AND question_id=$3`,
+            [pts, req.params.id, qid]
+          );
+        }
+      }
+      if (score === undefined || score === null) {
+        return res.status(422).json({ error: 'Score is required.' });
+      }
       if (score > check[0].max_score) {
         return res.status(400).json({ error: `Score cannot exceed max (${check[0].max_score}).` });
       }
@@ -340,12 +569,12 @@ router.get('/materials', async (req, res) => {
   try {
     const { rows } = await pool.query(`
       SELECT mat.id, mat.module_id, mat.class_id, mat.title, mat.file_name, mat.file_type,
-             mat.file_size, mat.uploaded_at, m.name AS module_name, c.name AS class_name
+             mat.file_size, mat.uploaded_at, m.name AS module_name, c.name AS class_name, c.level, c.stream
       FROM   materials mat
       JOIN   modules m ON m.id=mat.module_id
       JOIN   classes c ON c.id=mat.class_id
       WHERE  m.teacher_id=$1
-      ORDER  BY mat.uploaded_at DESC
+      ORDER  BY mat.uploaded_at DESC, mat.id DESC
       LIMIT  1000
     `, [req.user.id]);
     res.json({ materials: rows });
@@ -443,7 +672,7 @@ router.get('/announcements', async (req, res) => {
       LEFT JOIN classes c ON c.id=a.class_id
       WHERE  a.year_id = $2
         AND  (a.scope='school' OR (a.scope='module' AND m.teacher_id=$1))
-      ORDER  BY a.created_at DESC
+      ORDER  BY a.created_at DESC, a.id DESC
       LIMIT  100
     `, [req.user.id, year ? year.id : null]);
     const ids = rows.map(a => a.id);

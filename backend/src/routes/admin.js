@@ -2,6 +2,7 @@ const express  = require('express');
 const crypto   = require('crypto');
 const { body } = require('express-validator');
 const pool     = require('../db/pool');
+const { seedCurriculumModules } = require('../db/curriculum');
 const { authenticate, requireAdmin } = require('../middleware/auth');
 const { validate, uuidParams, isUuid, paging } = require('../middleware/validate');
 const { strongPassword, hashPassword, generateTempPassword } = require('../utils/passwords');
@@ -61,6 +62,7 @@ router.get('/classes', async (req, res) => {
                SELECT COALESCE(json_agg(json_build_object(
                  'id', m.id,
                  'name', m.name,
+                 'teacher_id', m.teacher_id,
                  'teacher_name', COALESCE(tu.name, 'Unassigned')
                ) ORDER BY m.name), '[]')
                FROM modules m
@@ -81,25 +83,35 @@ router.get('/classes', async (req, res) => {
 // POST /api/admin/classes  — add a class (e.g. a new level or stream)
 router.post('/classes',
   [
-    body('level').isInt({ min: 1, max: 9 }).withMessage('Level must be a number from 1 to 9.'),
+    body('level').isInt({ min: 3, max: 5 }).withMessage('Level must be 3, 4 or 5.'),
     body('stream').trim().matches(/^[A-Za-z0-9]{2,10}$/).withMessage('Stream must be 2–10 letters/numbers (e.g. SOD).'),
   ],
   validate,
   async (req, res) => {
+    const client = await pool.connect();
+    let inTransaction = false;
     try {
       const level = parseInt(req.body.level, 10);
       const stream = req.body.stream.toUpperCase();
       const name = `L${level}-${stream}`;
-      const { rows: dup } = await pool.query('SELECT 1 FROM classes WHERE name=$1', [name]);
+      const { rows: dup } = await client.query('SELECT 1 FROM classes WHERE name=$1', [name]);
       if (dup.length) return res.status(409).json({ error: `Class ${name} already exists.` });
-      const { rows } = await pool.query(
+      await client.query('BEGIN');
+      inTransaction = true;
+      const { rows } = await client.query(
         'INSERT INTO classes (name, level, stream, join_code) VALUES ($1,$2,$3,$4) RETURNING *',
-        [name, level, stream, await uniqueCode()]
+        [name, level, stream, await uniqueCode(client)]
       );
+      await seedCurriculumModules(client, rows);
+      await client.query('COMMIT');
+      inTransaction = false;
       await audit(req.user, 'class.create', name);
       res.status(201).json({ class: rows[0] });
     } catch (err) {
+      if (inTransaction) await client.query('ROLLBACK');
       res.status(500).json({ error: err.message || 'Could not create class.' });
+    } finally {
+      client.release();
     }
   }
 );
@@ -474,7 +486,7 @@ router.get('/audit', async (req, res) => {
     const { limit, offset } = paging(req, 100, 500);
     const { rows } = await pool.query(
       `SELECT id, actor_name, action, target, meta, created_at FROM audit_log
-        ORDER BY created_at DESC LIMIT $1 OFFSET $2`, [limit, offset]);
+        ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2`, [limit, offset]);
     res.json({ entries: rows });
   } catch (err) {
     res.status(500).json({ error: 'Could not fetch the activity log.' });

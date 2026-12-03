@@ -7,6 +7,7 @@ require('dotenv').config({ path: path.resolve(__dirname, '../../../.env') });
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const pool   = require('./pool');
+const { seedCurriculumModules } = require('./curriculum');
 const { generateTempPassword, hashPassword } = require('../utils/passwords');
 
 // These join codes and passwords were published in older versions of this project.
@@ -48,6 +49,13 @@ async function seed() {
       await client.query('UPDATE classes SET join_code=$1 WHERE id=$2', [newJoinCode(), c.id]);
     }
     if (oldCodes.length) console.log(`🔐  Replaced ${oldCodes.length} join code(s) that were public in the old source code.`);
+
+    // ── Official modules for every class ─────────────────────────────────────
+    const moduleResult = await seedCurriculumModules(client);
+    if (moduleResult.inserted || moduleResult.renamed || moduleResult.removed) {
+      console.log(`📚  Modules ready: ${moduleResult.inserted} added, ${moduleResult.renamed} renamed, ` +
+                  `${moduleResult.removed} stale removed.`);
+    }
 
     // ── First admin (only if the school has no admin at all) ─────────────────
     const { rows: admins } = await client.query("SELECT id, email, password FROM users WHERE role='admin'");

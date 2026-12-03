@@ -1,29 +1,44 @@
 // ── Central API client ────────────────────────────────────────────────────────
 // All requests go through here — handles auth headers, errors, token expiry.
 
+import { clearDraftsForUser } from '../utils/draftStorage';
+
 const BASE = process.env.REACT_APP_API_URL || '';
 
 export const getToken = () => { try { return localStorage.getItem('wmhs_token'); } catch { return null; } };
 
 export function clearSession() {
+  // Remove this user's on-device drafts before the session is forgotten, so a
+  // different student signing in on the same phone cannot see them.
+  try {
+    const raw = localStorage.getItem('wmhs_user');
+    if (raw) {
+      const user = JSON.parse(raw);
+      if (user && user.id) clearDraftsForUser(user.id);
+    }
+  } catch { /* storage unavailable or unreadable */ }
   try { localStorage.removeItem('wmhs_token'); localStorage.removeItem('wmhs_user'); localStorage.removeItem('wmhs_seen_ids'); } catch { /* storage unavailable */ }
   if (navigator.serviceWorker && navigator.serviceWorker.controller) {
     navigator.serviceWorker.controller.postMessage('clear-caches');
   }
 }
 
-async function request(method, path, body, isFormData = false) {
+async function request(method, path, body, isFormData = false, signal = null) {
   const token = getToken();
   const headers = {};
   if (token) headers['Authorization'] = `Bearer ${token}`;
   if (body && !isFormData) headers['Content-Type'] = 'application/json';
 
   const opts = { method, headers };
+  if (signal) opts.signal = signal;
   if (body) opts.body = isFormData ? body : JSON.stringify(body);
 
   let res;
   try { res = await fetch(`${BASE}${path}`, opts); }
-  catch { throw new Error('Cannot reach the server. Check your internet connection and try again.'); }
+  catch (e) {
+    if (e && e.name === 'AbortError') throw e;
+    throw new Error('Cannot reach the server. Check your internet connection and try again.');
+  }
 
   const isAuthCall = path.startsWith('/api/auth/login') || path.startsWith('/api/auth/register') || path.startsWith('/api/auth/forgot');
   if (res.status === 401 && !isAuthCall) {
@@ -94,7 +109,13 @@ export const api = {
   },
 
   meta: {
-    years: () => request('GET', '/api/meta/years'),
+    years:   () => request('GET', '/api/meta/years'),
+    modules: () => request('GET', '/api/meta/modules'),
+  },
+
+  classroom: {
+    get:  (moduleId) => request('GET', `/api/classroom/${moduleId}`),
+    feed: (moduleId) => request('GET', `/api/classroom/${moduleId}/feed`),
   },
 
   files: {
@@ -143,11 +164,14 @@ export const api = {
     getWorkItems:     (year)       => request('GET',    `/api/teacher/work-items${qs({ year })}`),
     createWorkItem:   (data)       => request('POST',   '/api/teacher/work-items', data),
     updateWorkItem:   (id, data)   => request('PATCH',  `/api/teacher/work-items/${id}`, data),
+    reopenWorkItem:   (id, data)   => request('POST',   `/api/teacher/work-items/${id}/reopen`, data),
     deleteWorkItem:   (id)         => request('DELETE', `/api/teacher/work-items/${id}`),
     getQuestions:     (wiId)       => request('GET',    `/api/teacher/questions/${wiId}`),
     saveQuestions:    (wiId, qs_)  => request('POST',   `/api/teacher/questions/${wiId}`, { questions: qs_ }),
     getSubmissions:   (params)     => request('GET',    `/api/teacher/submissions${qs(params)}`),
+    getGradingSummary:(year)       => request('GET',    `/api/teacher/grading-summary${qs({ year })}`),
     gradeSubmission:  (id, data)   => request('PATCH',  `/api/teacher/submissions/${id}/grade`, data),
+    getSubmissionAnswers: (id)     => request('GET',    `/api/teacher/submissions/${id}/answers`),
     getMaterials:     ()           => request('GET',    '/api/teacher/materials'),
     uploadMaterial:   (formData)   => request('POST',   '/api/teacher/materials', formData, true),
     renameMaterial:   (id, title)  => request('PATCH',  `/api/teacher/materials/${id}`, { title }),
@@ -163,12 +187,14 @@ export const api = {
 
   // ── Student ────────────────────────────────────────────────────────────────
   student: {
+    getModules:       ()      => request('GET',  '/api/student/modules'),
     getWorkItems:     ()      => request('GET',  '/api/student/work-items'),
     getQuestions:     (wiId)  => request('GET',  `/api/student/questions/${wiId}`),
     // data = plain object (JSON) or FormData (when a file is attached)
-    submit:           (data)  => (typeof FormData !== 'undefined' && data instanceof FormData)
-                                   ? request('POST', '/api/student/submissions', data, true)
-                                   : request('POST', '/api/student/submissions', data),
+    // signal is optional; the work screen uses it to time out a slow send safely.
+    submit:           (data, signal) => (typeof FormData !== 'undefined' && data instanceof FormData)
+                                   ? request('POST', '/api/student/submissions', data, true, signal)
+                                   : request('POST', '/api/student/submissions', data, false, signal),
     getSubmissions:   ()      => request('GET',  '/api/student/submissions'),
     getMaterials:     ()      => request('GET',  '/api/student/materials'),
     getAnnouncements: ()      => request('GET',  '/api/student/announcements'),

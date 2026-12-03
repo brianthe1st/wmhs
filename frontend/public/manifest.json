@@ -19,7 +19,7 @@
   "start_url": ".",
   "display": "standalone",
   "orientation": "portrait",
-  "theme_color": "#185fa5",
-  "background_color": "#f0f7ff",
+  "theme_color": "#12213a",
+  "background_color": "#f6f8fb",
   "scope": "/"
 }

@@ -237,8 +237,61 @@ async function init() {
     await client.query(`ALTER TABLE submissions ADD COLUMN IF NOT EXISTS file_type VARCHAR(20);`);
     await client.query(`ALTER TABLE submissions ADD COLUMN IF NOT EXISTS file_size INT;`);
 
+    // Optional retry key: a lost response can be retried without creating a second submission.
+    await client.query(`ALTER TABLE submissions ADD COLUMN IF NOT EXISTS submission_key UUID;`);
+    await client.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS submissions_student_work_key_unique
+      ON submissions (student_id, work_item_id, submission_key)
+      WHERE submission_key IS NOT NULL
+    `);
+
     // replies can now come from teachers/admin as well as students
     await client.query(`ALTER TABLE replies ADD COLUMN IF NOT EXISTS author_role VARCHAR(20) NOT NULL DEFAULT 'student';`);
+
+    // assignment question/task, shown separately from instructions
+    await client.query(`ALTER TABLE work_items ADD COLUMN IF NOT EXISTS task TEXT;`);
+    await client.query(`ALTER TABLE work_items ADD COLUMN IF NOT EXISTS reveal_answers BOOLEAN NOT NULL DEFAULT TRUE;`);
+    await client.query(`ALTER TABLE work_items ADD COLUMN IF NOT EXISTS show_score_immediately BOOLEAN NOT NULL DEFAULT TRUE;`);
+    await client.query(`ALTER TABLE work_items ADD COLUMN IF NOT EXISTS duration_minutes INT;`);
+    await client.query(`ALTER TABLE work_items ADD COLUMN IF NOT EXISTS reopen_count INT NOT NULL DEFAULT 0;`);
+    await client.query(`ALTER TABLE work_items ADD COLUMN IF NOT EXISTS reopen_marks_late BOOLEAN NOT NULL DEFAULT FALSE;`);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS work_attempts (
+        id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        work_item_id  UUID NOT NULL REFERENCES work_items(id) ON DELETE CASCADE,
+        student_id    UUID NOT NULL REFERENCES users(id)      ON DELETE CASCADE,
+        reopen_count  INT  NOT NULL DEFAULT 0,
+        started_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (work_item_id, student_id, reopen_count)
+      );
+    `);
+
+    // one work item can now contain multiple-choice AND/OR open-ended questions
+    await client.query(`ALTER TABLE questions ADD COLUMN IF NOT EXISTS question_type VARCHAR(10) NOT NULL DEFAULT 'mcq';`);
+    await client.query(`ALTER TABLE questions ADD COLUMN IF NOT EXISTS points INT NOT NULL DEFAULT 1;`);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS submission_answers (
+        id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        submission_id   UUID NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
+        question_id     UUID NOT NULL REFERENCES questions(id)   ON DELETE CASCADE,
+        selected_option INT,
+        answer_text     TEXT,
+        points_earned   INT NOT NULL DEFAULT 0,
+        UNIQUE (submission_id, question_id)
+      );
+    `);
+
+    // turn a legacy assignment's "task" into its first open-ended question
+    await client.query(`
+      INSERT INTO questions (work_item_id, question_text, options, correct_option, question_type, points, order_index)
+      SELECT w.id, w.task, '[]'::jsonb, 0, 'open', GREATEST(1, w.max_score), 0
+      FROM   work_items w
+      WHERE  w.type = 'assignment'
+        AND  w.task IS NOT NULL AND btrim(w.task) <> ''
+        AND  NOT EXISTS (SELECT 1 FROM questions q WHERE q.work_item_id = w.id)
+    `);
 
     // academic year tagging
     await client.query(`ALTER TABLE work_items    ADD COLUMN IF NOT EXISTS year_id UUID REFERENCES academic_years(id);`);

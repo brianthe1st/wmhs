@@ -56,6 +56,20 @@ function isWithinWindow(opensAt, closesAt) {
 }
 
 /**
+ * Computes the server-authoritative expiration timestamp for a student's exam attempt:
+ * earlier of (startedAt + duration_minutes) and close_at (whichever apply).
+ */
+function computeAttemptExpiresAt(wi, startedAt) {
+  const mins = Number(wi?.duration_minutes);
+  const byDuration = (Number.isInteger(mins) && mins > 0 && startedAt)
+    ? new Date(new Date(startedAt).getTime() + mins * 60 * 1000)
+    : null;
+  const byClose = wi?.close_at ? new Date(wi.close_at) : null;
+  if (byDuration && byClose) return byDuration < byClose ? byDuration : byClose;
+  return byDuration || byClose || null;
+}
+
+/**
  * Returns the status of the time synchronization.
  */
 function getStatus() {
@@ -71,5 +85,6 @@ module.exports = {
   now,
   isLate,
   isWithinWindow,
+  computeAttemptExpiresAt,
   getStatus
 };

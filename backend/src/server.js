@@ -24,6 +24,7 @@ const calendarRouter      = require('./routes/calendar');
 const announcementsRouter = require('./routes/announcements');
 const metaRouter          = require('./routes/meta');
 const filesRouter         = require('./routes/files');
+const classroomRouter     = require('./routes/classroom');
 const { getStatus }       = require('./utils/serverTime');
 
 const app  = express();
@@ -84,10 +85,15 @@ app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 // ── Rate limiting ────────────────────────────────────────────────────────────
 const msg = (error) => ({ error });
 const num = (v, d) => (parseInt(v, 10) > 0 ? parseInt(v, 10) : d);
+
+// Temporary kill switch: set RATE_LIMIT_ENABLED=false in .env to turn off all API limits.
+const RATE_LIMIT_ENABLED = String(process.env.RATE_LIMIT_ENABLED || 'true').toLowerCase() !== 'false';
+const limit = (options) => (RATE_LIMIT_ENABLED ? rateLimit(options) : (req, res, next) => next());
+
 const WINDOW = num(process.env.RATE_LIMIT_WINDOW_MINUTES, 15) * 60 * 1000;
 
 // A whole school may share one public IP, so the global limit is generous.
-app.use('/api/', rateLimit({
+app.use('/api/', limit({
   windowMs: WINDOW, limit: num(process.env.RATE_LIMIT_MAX_REQUESTS, 3000),
   standardHeaders: true, legacyHeaders: false,
   message: msg('Too many requests. Please try again in a few minutes.'),
@@ -95,7 +101,7 @@ app.use('/api/', rateLimit({
 }));
 
 // Per (ip + email): stops password guessing without locking out a classroom behind one IP.
-const loginPerAccount = rateLimit({
+const loginPerAccount = limit({
   windowMs: 15 * 60 * 1000, limit: num(process.env.LOGIN_RATE_LIMIT_MAX, 10),
   standardHeaders: true, legacyHeaders: false, skipSuccessfulRequests: true,
   keyGenerator: (req) => `${req.ip}|${String((req.body && req.body.email) || '').toLowerCase().slice(0, 120)}`,
@@ -103,17 +109,17 @@ const loginPerAccount = rateLimit({
   message: msg('Too many login attempts for this account. Please wait 15 minutes.'),
 });
 // Per IP: stops one machine spraying thousands of different emails.
-const loginPerIp = rateLimit({
+const loginPerIp = limit({
   windowMs: 15 * 60 * 1000, limit: num(process.env.LOGIN_IP_RATE_LIMIT_MAX, 300),
   standardHeaders: true, legacyHeaders: false, skipSuccessfulRequests: true,
   message: msg('Too many failed logins from this network. Please wait 15 minutes.'),
 });
 app.use('/api/auth/login', loginPerIp, loginPerAccount);
-app.use('/api/auth/register', rateLimit({
+app.use('/api/auth/register', limit({
   windowMs: 60 * 60 * 1000, limit: num(process.env.REGISTER_RATE_LIMIT_MAX, 300),
   standardHeaders: true, legacyHeaders: false, message: msg('Too many sign-ups from this network. Try again later.'),
 }));
-app.use('/api/auth/forgot', rateLimit({
+app.use('/api/auth/forgot', limit({
   windowMs: 60 * 60 * 1000, limit: num(process.env.FORGOT_RATE_LIMIT_MAX, 30),
   standardHeaders: true, legacyHeaders: false, message: msg('Too many requests. Try again later.'),
 }));
@@ -126,6 +132,7 @@ app.use('/api/student',       studentRouter);
 app.use('/api/calendar',      calendarRouter);
 app.use('/api/announcements', announcementsRouter);
 app.use('/api/meta',          metaRouter);
+app.use('/api/classroom',     classroomRouter); // one classroom: header + roster (read-only)
 app.use('/api/files',         filesRouter);     // authenticated downloads (no public /uploads)
 
 app.get('/api/server-time', (req, res) => {
