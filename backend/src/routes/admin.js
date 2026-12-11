@@ -316,7 +316,7 @@ router.delete('/students/:id', async (req, res) => {
         'SELECT file_url FROM submissions WHERE student_id=$1 AND file_url IS NOT NULL', [req.params.id]);
       const { rows } = await pool.query("DELETE FROM users WHERE id=$1 AND role='student' RETURNING id, email", [req.params.id]);
       if (rows.length === 0) return res.status(404).json({ error: 'Student not found.' });
-      files.forEach(f => removeStoredFile(f.file_url));
+      await Promise.allSettled(files.map(f => removeStoredFile(f.file_url)));
       await audit(req.user, 'student.delete_permanent', rows[0].email);
       return res.json({ message: 'Student and all their records were erased.' });
     }

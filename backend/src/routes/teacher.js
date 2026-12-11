@@ -275,7 +275,7 @@ router.delete('/work-items/:id', async (req, res) => {
     // delete files attached to the submissions being removed
     const { rows: files } = await pool.query('SELECT file_url FROM submissions WHERE work_item_id=$1 AND file_url IS NOT NULL', [w.id]);
     await pool.query('DELETE FROM work_items WHERE id=$1', [w.id]);
-    files.forEach(f => removeStoredFile(f.file_url));
+    await Promise.allSettled(files.map(f => removeStoredFile(f.file_url)));
     res.json({ message: 'Deleted.' });
   } catch (err) {
     res.status(500).json({ error: 'Could not delete work item.' });
@@ -588,17 +588,17 @@ router.post('/materials',
   runUpload(materialUpload),
   withFileType,
   async (req, res) => {
-    const discard = () => { if (req.file) removeStoredFile(req.file.fileUrl); };
+    const discard = async () => { if (req.file) await removeStoredFile(req.file.fileUrl); };
     try {
       if (!req.file) return res.status(400).json({ error: 'File is required.' });
       const moduleId = req.body.moduleId;
       const title = (req.body.title || '').trim();
       if (!isUuid(moduleId) || title.length < 1 || title.length > 200) {
-        discard();
+        await discard();
         return res.status(400).json({ error: 'A valid module and a title (max 200 characters) are required.' });
       }
       if (!await ownsModule(req.user.id, moduleId)) {
-        discard();
+        await discard();
         return res.status(403).json({ error: 'You do not teach this module.' });
       }
       const { rows: modRows } = await pool.query('SELECT class_id FROM modules WHERE id=$1', [moduleId]);
@@ -612,7 +612,7 @@ router.post('/materials',
       );
       res.status(201).json({ material: rows[0] });
     } catch (err) {
-      discard();
+      await discard();
       console.error('Materials upload error:', err.message);
       res.status(500).json({ error: 'Could not save material.' });
     }
@@ -651,7 +651,7 @@ router.delete('/materials/:id', async (req, res) => {
     );
     if (rows.length === 0) return res.status(404).json({ error: 'Material not found or not yours.' });
     await pool.query('DELETE FROM materials WHERE id=$1', [req.params.id]);
-    removeStoredFile(rows[0].file_url);
+    await removeStoredFile(rows[0].file_url);
     res.json({ message: 'Deleted.' });
   } catch (err) {
     res.status(500).json({ error: 'Could not delete material.' });

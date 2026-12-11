@@ -205,24 +205,24 @@ router.post('/submissions',
   withFileType,
   async (req, res) => {
     const file = req.file || null;
-    const discardFile = () => { if (file) removeStoredFile(file.fileUrl); };
+    const discardFile = async () => { if (file) await removeStoredFile(file.fileUrl); };
 
     const workItemId = req.body.workItemId;
     let content = typeof req.body.content === 'string' ? req.body.content : '';
-    if (!isUuid(workItemId)) { discardFile(); return res.status(422).json({ error: 'Valid workItemId required.' }); }
+    if (!isUuid(workItemId)) { await discardFile(); return res.status(422).json({ error: 'Valid workItemId required.' }); }
 
     // Optional for older clients. The current work screen always sends a UUID.
     const submissionKey = req.body.submissionKey
       ? (isUuid(req.body.submissionKey) ? req.body.submissionKey : null)
       : null;
     if (req.body.submissionKey && !submissionKey) {
-      discardFile();
+      await discardFile();
       return res.status(422).json({ error: 'Valid submissionKey required.' });
     }
 
     const hardLimit = content.trim().startsWith('{') ? MAX_TEXT * 6 : MAX_TEXT;
     if (content.length > hardLimit) {
-      discardFile();
+      await discardFile();
       return res.status(422).json({ error: `Your answer is too long. Attach a file instead.` });
     }
 
@@ -236,7 +236,7 @@ router.post('/submissions',
         [workItemId, req.user.class_id]
       );
       if (wiRows.length === 0) {
-        await client.query('ROLLBACK'); discardFile();
+        await client.query('ROLLBACK'); await discardFile();
         return res.status(403).json({ error: 'Work item not found in your class.' });
       }
       const wi = wiRows[0];
@@ -253,7 +253,7 @@ router.post('/submissions',
           const revealAnswers = wi.reveal_answers !== false;
           const showScoreImmediately = wi.show_score_immediately !== false || revealAnswers;
           const correctAnswers = await correctAnswersFor(client, workItemId, revealAnswers);
-          await client.query('ROLLBACK'); discardFile();
+          await client.query('ROLLBACK'); await discardFile();
           const subOut = showScoreImmediately ? prior[0] : { ...prior[0], score: null };
           return res.json({
             submission: subOut,
@@ -265,7 +265,7 @@ router.post('/submissions',
       }
 
       if (year && wi.year_id !== year.id) {
-        await client.query('ROLLBACK'); discardFile();
+        await client.query('ROLLBACK'); await discardFile();
         return res.status(403).json({ error: 'This work belongs to a past academic year and is closed.' });
       }
 
@@ -273,7 +273,7 @@ router.post('/submissions',
       const serverNow = now();
       const window = isWithinWindow(wi.open_at, wi.close_at);
       if (!window.open) {
-        await client.query('ROLLBACK'); discardFile();
+        await client.query('ROLLBACK'); await discardFile();
         return res.status(403).json({ error: wi.close_at && serverNow > new Date(wi.close_at) ? 'Time expired. Wait for your teacher to reopen this assignment.' : window.reason });
       }
       const reopenCount = Number(wi.reopen_count) || 0;
@@ -284,7 +284,7 @@ router.post('/submissions',
       );
       const attemptExpires = computeAttemptExpiresAt(wi, attemptRows[0]?.started_at || null);
       if (attemptExpires && serverNow > attemptExpires) {
-        await client.query('ROLLBACK'); discardFile();
+        await client.query('ROLLBACK'); await discardFile();
         return res.status(403).json({ error: 'Time expired. Wait for your teacher to reopen this assignment.' });
       }
 
@@ -293,7 +293,7 @@ router.post('/submissions',
         [workItemId, req.user.id]
       );
       if (exist.length > 0) {
-        await client.query('ROLLBACK'); discardFile();
+        await client.query('ROLLBACK'); await discardFile();
         return res.status(409).json({ error: 'Already submitted. Submissions are locked.' });
       }
 
@@ -310,7 +310,7 @@ router.post('/submissions',
         let answers;
         try { answers = JSON.parse(content); } catch { answers = null; }
         if (!answers || typeof answers !== 'object' || Array.isArray(answers)) {
-          await client.query('ROLLBACK'); discardFile();
+          await client.query('ROLLBACK'); await discardFile();
           return res.status(400).json({ error: 'Answers must be sent as a JSON object.' });
         }
         const asIndex = (v) => (Number.isInteger(v) ? v
@@ -335,7 +335,7 @@ router.post('/submissions',
           }
         }
         if (answered === 0 && !file) {
-          await client.query('ROLLBACK'); discardFile();
+          await client.query('ROLLBACK'); await discardFile();
           return res.status(422).json({ error: 'Answer at least one question or attach a file.' });
         }
         dupText = openTexts.join(' ');
@@ -345,7 +345,7 @@ router.post('/submissions',
         gradedAt = hasOpen ? null : now().toISOString();
         if (!hasOpen) correctAnswers = key;
       } else if (!content.trim() && !file) {
-        await client.query('ROLLBACK'); discardFile();
+        await client.query('ROLLBACK'); await discardFile();
         return res.status(422).json({ error: 'Write an answer, attach a file, or both.' });
       } else {
         dupText = content;
@@ -402,7 +402,7 @@ router.post('/submissions',
       });
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
-      discardFile();
+      await discardFile();
       if (err.code === '23505') {
         if (submissionKey) {
           try {

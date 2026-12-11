@@ -6,26 +6,61 @@ const fs      = require('fs');
 const pool    = require('../db/pool');
 const { authenticate, requireAny } = require('../middleware/auth');
 const { uuidParams } = require('../middleware/validate');
-const { resolveStoredFile, CONTENT_TYPES } = require('../middleware/upload');
+const { resolveStoredFile, CONTENT_TYPES, storage } = require('../middleware/upload');
 
 const router = express.Router();
 router.use(authenticate, requireAny);
 uuidParams(router, 'id');
 
-function deliver(res, fileUrl, downloadName, fileType) {
-  if (/^https:\/\//.test(fileUrl || '')) {
-    // Cloudinary storage: hand the browser the link (it fetches it directly).
+async function deliver(res, fileUrl, downloadName, fileType, { disposition = 'attachment' } = {}) {
+  // Legacy Cloudinary / legacy external URL: preserve existing behavior (frontend opens returned URL).
+  // This keeps backward compatibility for all existing Cloudinary-stored records.
+  if (storage.cloudinary.isCloudinaryUrl(fileUrl) || (/^https:\/\//i.test(fileUrl || '') && !storage.r2.isR2Ref(fileUrl) && !storage.local.isLocalRef(fileUrl))) {
     return res.json({ url: fileUrl });
   }
-  const abs = resolveStoredFile(fileUrl);
-  if (!abs || !fs.existsSync(abs)) return res.status(404).json({ error: 'File not found (it may have been removed).' });
-  const ext = path.extname(abs).slice(1).toLowerCase() || fileType;
-  res.setHeader('Content-Type', CONTENT_TYPES[ext] || 'application/octet-stream');
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  // "attachment" so a browser never renders an uploaded file as a web page on our own origin.
-  res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(downloadName || 'download')}`);
-  res.setHeader('Cache-Control', 'private, no-store');
-  return res.sendFile(abs, { dotfiles: 'deny' });
+
+  // Local disk (legacy/current)
+  if (storage.local.isLocalRef(fileUrl)) {
+    const abs = resolveStoredFile(fileUrl);
+    if (!abs || !fs.existsSync(abs)) return res.status(404).json({ error: 'File not found (it may have been removed).' });
+    const ext = path.extname(abs).slice(1).toLowerCase() || fileType;
+    res.setHeader('Content-Type', CONTENT_TYPES[ext] || 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `${disposition}; filename*=UTF-8''${encodeURIComponent(downloadName || 'download')}`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.sendFile(abs, { dotfiles: 'deny' });
+  }
+
+  // R2 (private bucket): backend-authorized streaming (no public URLs).
+  if (storage.r2.isR2Ref(fileUrl)) {
+    if (!storage.r2.isConfigured()) {
+      console.error('[files] R2 object referenced but R2 is not configured');
+      return res.status(503).json({ error: 'File storage is temporarily unavailable.' });
+    }
+    const obj = await storage.r2.getObject(fileUrl);
+    if (!obj) return res.status(404).json({ error: 'File not found (it may have been removed).' });
+    const ext = (String(fileType || path.extname(downloadName || '')).replace(/^\./, '').toLowerCase()) || '';
+    res.setHeader('Content-Type', obj.contentType || CONTENT_TYPES[ext] || 'application/octet-stream');
+    if (obj.contentLength != null) res.setHeader('Content-Length', String(obj.contentLength));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `${disposition}; filename*=UTF-8''${encodeURIComponent(downloadName || 'download')}`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    // Node/undici stream may be a web stream or node stream; handle both.
+    if (obj.stream && typeof obj.stream.pipe === 'function') {
+      return obj.stream.pipe(res);
+    }
+    if (obj.stream && typeof obj.stream.getReader === 'function') {
+      const { Readable } = require('stream');
+      return Readable.fromWeb(obj.stream).pipe(res);
+    }
+    // Fallback: buffer
+    const chunks = [];
+    for await (const chunk of obj.stream) chunks.push(Buffer.from(chunk));
+    return res.send(Buffer.concat(chunks));
+  }
+
+  // Unknown/unsupported reference
+  return res.status(404).json({ error: 'File not found (unsupported storage reference).' });
 }
 
 // GET /api/files/materials/:id
@@ -42,7 +77,7 @@ router.get('/materials/:id', async (req, res) => {
       || (u.role === 'teacher' && f.teacher_id === u.id)
       || (u.role === 'student' && f.class_id === u.class_id);
     if (!allowed) return res.status(403).json({ error: 'You do not have access to this file.' });
-    deliver(res, f.file_url, f.file_name, f.file_type);
+    await deliver(res, f.file_url, f.file_name, f.file_type);
   } catch (err) {
     console.error('File download error:', err.message);
     res.status(500).json({ error: 'Could not download file.' });
@@ -65,7 +100,7 @@ router.get('/submissions/:id', async (req, res) => {
       || (u.role === 'teacher' && f.teacher_id === u.id)
       || (u.role === 'student' && f.student_id === u.id);
     if (!allowed) return res.status(403).json({ error: 'You do not have access to this file.' });
-    deliver(res, f.file_url, f.file_name, f.file_type);
+    await deliver(res, f.file_url, f.file_name, f.file_type);
   } catch (err) {
     console.error('File download error:', err.message);
     res.status(500).json({ error: 'Could not download file.' });
