@@ -764,8 +764,7 @@ export function AdminPromotion({ setActivePage }) {
           return (
             <Card key={c.id} padding="12px 16px">
               <button onClick={()=>setOpenCls(o=>({...o,[c.id]:!o[c.id]}))} style={{width:'100%',display:'flex',justifyContent:'space-between',alignItems:'center',gap:8,background:'none',border:'none',cursor:'pointer',textAlign:'left',padding:0,minHeight:36}}>
-                <span style={{fontSize:14,fontWeight:700,color:'var(--blue-dark)'}}>{c.name} <span style={{color:'var(--muted)',fontWeight:400}}>→</span> {c.target ? c.target.name : <Badge color="purple">Graduate</Badge>}</span>
-                <span style={{fontSize:12,color:'var(--muted)'}}>{c.students.length} students{held ? ` · ${held} repeating` : ''} {openCls[c.id] ? '▲' : '▼'}</span>
+                <span style={{fontSize:14,fontWeight:700,color:'var(--blue-dark)'}}>{c.name} <span style={{color:'var(--muted)',fontWeight:400}}>→</span> {c.target ? c.target.name : c.graduates ? <Badge color="purple">Graduate (Level 5)</Badge> : <Badge color="amber">No next class (stays in place)</Badge>}</span>                <span style={{fontSize:12,color:'var(--muted)'}}>{c.students.length} students{held ? ` · ${held} repeating` : ''} {openCls[c.id] ? '▲' : '▼'}</span>
               </button>
               {openCls[c.id] && (
                 <div style={{marginTop:8,borderTop:'0.5px solid var(--line)'}}>

@@ -510,6 +510,14 @@ function buildTargets(classes) {
   return new Map(classes.map(c => [c.id, byKey.get(`${c.level + 1}|${c.stream}`) || null]));
 }
 
+// Graduation is explicit: only Level 5 students graduate. If there is no next
+// class and the class is not Level 5, students stay in place (repeat).
+function promotionOutcome(student, cls, target) {
+  if (target) return { id: student.id, from: student.class_id, to: target.id, outcome: 'promote' };
+  if (cls && Number(cls.level) === 5) return { id: student.id, from: student.class_id, to: null, outcome: 'graduate' };
+  return { id: student.id, from: student.class_id, to: null, outcome: 'repeat' };
+}
+
 // GET /api/admin/promotion/preview — what WOULD happen (nothing is changed)
 router.get('/promotion/preview', async (req, res) => {
   try {
@@ -522,9 +530,13 @@ router.get('/promotion/preview', async (req, res) => {
 
     const out = classes.map(c => {
       const t = targets.get(c.id);
+      const graduates = !t && Number(c.level) === 5;
+      const noNextClass = !t && !graduates;
       return {
         id: c.id, name: c.name, level: c.level, stream: c.stream,
-        target: t ? { id: t.id, name: t.name } : null,           // null = graduates
+        target: t ? { id: t.id, name: t.name } : null,
+        graduates,
+        noNextClass,
         students: students.filter(s => s.class_id === c.id).map(s => ({ id: s.id, name: s.name, email: s.email })),
       };
     });
@@ -576,6 +588,7 @@ router.post('/promotion/commit',
         'INSERT INTO academic_years (name, is_current) VALUES ($1, TRUE) RETURNING id, name', [req.body.newYearName]);
 
       const { rows: classes } = await client.query('SELECT id, name, level, stream FROM classes');
+      const classById = new Map(classes.map(c => [c.id, c]));
       const targets = buildTargets(classes);
       const { rows: students } = await client.query(
         `SELECT id, class_id FROM users
@@ -583,9 +596,9 @@ router.post('/promotion/commit',
 
       const moves = students.map(s => {
         if (holdBack.has(s.id)) return { id: s.id, from: s.class_id, to: null, outcome: 'repeat' };
+        const cls = classById.get(s.class_id);
         const t = targets.get(s.class_id);
-        return t ? { id: s.id, from: s.class_id, to: t.id, outcome: 'promote' }
-                 : { id: s.id, from: s.class_id, to: null, outcome: 'graduate' };
+        return promotionOutcome(s, cls, t);
       });
       const promote  = moves.filter(m => m.outcome === 'promote');
       const graduate = moves.filter(m => m.outcome === 'graduate');

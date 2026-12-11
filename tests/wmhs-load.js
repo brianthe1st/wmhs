@@ -2,7 +2,7 @@
 /**
  * WMHS portal — traffic / load test.  Zero dependencies, Node 18+.
  *
- *   BASE_URL=http://localhost:5000 ADMIN_PASSWORD='...' node wmhs-load.js
+ *   BASE_URL=http://localhost:4000 ADMIN_PASSWORD='...' node wmhs-load.js
  *
  * Env (all optional except ADMIN_PASSWORD):
  *   ADMIN_EMAIL   default admin@wmhs.ac.rw
@@ -26,7 +26,7 @@
 'use strict';
 const fs = require('node:fs');
 
-const BASE = (process.env.BASE_URL || 'http://localhost:5000').replace(/\/$/, '');
+const BASE = (process.env.BASE_URL || 'http://localhost:4000').replace(/\/$/, '');
 const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'admin@wmhs.ac.rw';
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
 const LEVELS = (process.env.LEVELS || '10,25,50,100,200').split(',').map(Number).filter(Boolean);

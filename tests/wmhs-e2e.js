@@ -3,7 +3,7 @@
  * WMHS portal v2 — full end-to-end + security probe suite
  * Zero dependencies. Needs Node 18+ (built-in fetch / FormData / Blob).
  *
- *   BASE_URL=http://localhost:5000 ADMIN_EMAIL=you@school ADMIN_PASSWORD='...' node tests/wmhs-e2e.js
+ *   BASE_URL=http://localhost:4000 ADMIN_EMAIL=you@school ADMIN_PASSWORD='...' node tests/wmhs-e2e.js
  *
  * The admin may still hold the one-time first-login password; the suite changes it and then sets it back,
  * so ADMIN_PASSWORD must itself satisfy the policy (8+ chars, a letter and a number).
@@ -26,7 +26,7 @@ const http = require('node:http');
 const https = require('node:https');
 const fs = require('node:fs');
 
-const BASE = (process.env.BASE_URL || 'http://localhost:5000').replace(/\/$/, '');
+const BASE = (process.env.BASE_URL || 'http://localhost:4000').replace(/\/$/, '');
 const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'admin@wmhs.ac.rw';
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
 const DOS_PROBE = process.env.DOS_PROBE === '1';

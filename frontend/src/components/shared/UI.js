@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useId, useRef } from 'react';
 
 export function Badge({ children, color = 'blue' }) {
   return (
@@ -29,20 +29,24 @@ export function Card({ children, style = {}, padding }) {
   );
 }
 
-export function Input({ label, type = 'text', value, onChange, placeholder, required, error, style = {}, autoComplete, maxLength, inputMode, name }) {
+export function Input({ label, type = 'text', value, onChange, placeholder, required, error, style = {}, autoComplete, maxLength, inputMode, name, id }) {
   const [show, setShow] = React.useState(false);
+  const autoId = useId();
+  const inputId = id || autoId;
+  const errorId = error ? `${inputId}-error` : undefined;
   const isPassword = type === 'password';
   const inputType = isPassword ? (show ? 'text' : 'password') : type;
 
   return (
     <div className="ui-field">
       {label && (
-        <label className="ui-label">
+        <label className="ui-label" htmlFor={inputId}>
           {label}{required && <span className="ui-required">*</span>}
         </label>
       )}
       <div className="ui-input-wrap">
         <input
+          id={inputId}
           type={inputType}
           value={value}
           onChange={onChange}
@@ -51,6 +55,9 @@ export function Input({ label, type = 'text', value, onChange, placeholder, requ
           maxLength={maxLength}
           inputMode={inputMode}
           name={name}
+          required={required}
+          aria-invalid={!!error}
+          aria-describedby={errorId}
           className={`ui-input${error ? ' ui-input--error' : ''}`}
           style={{ ...(isPassword ? { paddingRight: 46 } : {}), ...style }}
         />
@@ -60,6 +67,7 @@ export function Input({ label, type = 'text', value, onChange, placeholder, requ
             className="ui-password-toggle"
             onClick={() => setShow(v => !v)}
             aria-label={show ? 'Hide password' : 'Show password'}
+            aria-controls={inputId}
           >
             {show ? (
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -74,25 +82,29 @@ export function Input({ label, type = 'text', value, onChange, placeholder, requ
           </button>
         )}
       </div>
-      {error && <p className="ui-field-error">{error}</p>}
+      {error && <p className="ui-field-error" id={errorId}>{error}</p>}
     </div>
   );
 }
 
-export function Textarea({ label, value, onChange, placeholder, rows = 4, required, maxLength, style = {} }) {
+export function Textarea({ label, value, onChange, placeholder, rows = 4, required, maxLength, style = {}, id }) {
+  const autoId = useId();
+  const inputId = id || autoId;
   return (
     <div className="ui-field">
       {label && (
-        <label className="ui-label">
+        <label className="ui-label" htmlFor={inputId}>
           {label}{required && <span className="ui-required">*</span>}
         </label>
       )}
       <textarea
+        id={inputId}
         value={value}
         onChange={onChange}
         placeholder={placeholder}
         rows={rows}
         maxLength={maxLength}
+        required={required}
         className="ui-textarea"
         style={style}
       />
@@ -100,15 +112,17 @@ export function Textarea({ label, value, onChange, placeholder, rows = 4, requir
   );
 }
 
-export function Select({ label, value, onChange, options, required, style = {} }) {
+export function Select({ label, value, onChange, options, required, style = {}, id }) {
+  const autoId = useId();
+  const inputId = id || autoId;
   return (
     <div className="ui-field">
       {label && (
-        <label className="ui-label">
+        <label className="ui-label" htmlFor={inputId}>
           {label}{required && <span className="ui-required">*</span>}
         </label>
       )}
-      <select value={value} onChange={onChange} className="ui-select" style={style}>
+      <select id={inputId} value={value} onChange={onChange} required={required} className="ui-select" style={style}>
         {(options || []).map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select>
     </div>
@@ -126,16 +140,60 @@ export function SearchBox({ value, onChange, placeholder = 'Search…' }) {
 }
 
 export function Modal({ title, children, onClose, width = 520 }) {
+  const dialogRef = useRef(null);
+  const titleId = useId();
+  const onCloseRef = useRef(onClose);
+  useEffect(() => { onCloseRef.current = onClose; }, [onClose]);
+
+  useEffect(() => {
+    const prev = document.activeElement;
+    const node = dialogRef.current;
+    const focusable = () => node ? Array.from(node.querySelectorAll(
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )).filter(el => !el.hasAttribute('disabled') && el.getAttribute('aria-hidden') !== 'true') : [];
+    const first = focusable()[0];
+    (first || node)?.focus?.();
+
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        if (onCloseRef.current) onCloseRef.current();
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      const items = focusable();
+      if (!items.length) { e.preventDefault(); node?.focus?.(); return; }
+      const firstEl = items[0];
+      const lastEl = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === firstEl) { e.preventDefault(); lastEl.focus(); }
+      else if (!e.shiftKey && document.activeElement === lastEl) { e.preventDefault(); firstEl.focus(); }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      if (prev && typeof prev.focus === 'function') prev.focus();
+    };
+  }, []);
+
   return (
     <div
       className="modal-backdrop ui-modal-backdrop"
-      onClick={e => { if (e.target === e.currentTarget && onClose) onClose(); }}
+      onMouseDown={e => { if (e.target === e.currentTarget && onClose) onClose(); }}
     >
-      <div className="modal-content ui-modal" style={{ maxWidth: width }} role="dialog" aria-modal="true">
+      <div
+        ref={dialogRef}
+        className="modal-content ui-modal"
+        style={{ maxWidth: width }}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={title ? titleId : undefined}
+        aria-label={title ? undefined : 'Dialog'}
+        tabIndex={-1}
+      >
         <div className="ui-modal-header">
-          <h3 className="ui-modal-title">{title}</h3>
+          <h3 className="ui-modal-title" id={titleId}>{title}</h3>
           {onClose && (
-            <button onClick={onClose} className="ui-modal-close" aria-label="Close">×</button>
+            <button type="button" onClick={onClose} className="ui-modal-close" aria-label="Close dialog">A-</button>
           )}
         </div>
         <div className="ui-modal-body">{children}</div>

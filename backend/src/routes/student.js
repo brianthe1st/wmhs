@@ -373,7 +373,8 @@ router.post('/submissions',
             duplicate_flag, is_late, submitted_at, file_url, file_name, file_type, file_size,
             submission_key)
          VALUES ($1,$2,$3,TRUE,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
-         RETURNING *`,
+         RETURNING id, work_item_id, student_id, content, submitted_at, score, max_score, tag, feedback,
+                   graded_by, graded_at, is_late, file_name, file_type, file_size, locked`,
         [workItemId, req.user.id, content, score, maxScore, gradedBy, gradedAt, duplicateFlag,
          isLate(wi.deadline) || Boolean(wi.reopen_marks_late && reopenCount > 0), serverNow,
          file ? file.fileUrl : null, file ? file.originalname.slice(0, 255) : null,
@@ -392,7 +393,8 @@ router.post('/submissions',
       const revealAnswers = wi.reveal_answers !== false;
       const showScoreImmediately = wi.show_score_immediately !== false || revealAnswers;
       const finalCorrect = revealAnswers ? correctAnswers : null;
-      const subOut = showScoreImmediately ? rows[0] : { ...rows[0], score: null };
+      const { duplicate_flag: _dup, ...safeSub } = rows[0];
+      const subOut = showScoreImmediately ? safeSub : { ...safeSub, score: null };
       res.status(201).json({
         submission: subOut,
         correctAnswers: finalCorrect,
@@ -415,7 +417,8 @@ router.post('/submissions',
               const revealAnswers = pRow.reveal_answers !== false;
               const showScoreImmediately = pRow.show_score_immediately !== false || revealAnswers;
               const correctAnswers = await correctAnswersFor(pool, workItemId, revealAnswers);
-              const subOut = showScoreImmediately ? pRow : { ...pRow, score: null };
+              const { duplicate_flag: _dup, reveal_answers: _ra, show_score_immediately: _ssi, ...safeSub } = pRow;
+              const subOut = showScoreImmediately ? safeSub : { ...safeSub, score: null };
               return res.json({
                 submission: subOut,
                 correctAnswers,
@@ -445,7 +448,7 @@ router.get('/submissions', async (req, res) => {
               CASE WHEN s.graded_by = 'system' AND NOT w.show_score_immediately AND NOT w.reveal_answers
                    THEN NULL ELSE s.score END AS score,
               s.max_score, s.tag, s.feedback,
-              s.is_late, s.duplicate_flag, s.file_name, s.file_type, s.file_size, s.graded_by,
+              s.is_late, s.file_name, s.file_type, s.file_size, s.graded_by,
               (s.content <> '') AS has_text,
               w.title, w.type, w.module_id
        FROM   submissions s

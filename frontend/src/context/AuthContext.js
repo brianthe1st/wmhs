@@ -27,15 +27,33 @@ export function AuthProvider({ children }) {
     try { token = localStorage.getItem('wmhs_token'); saved = localStorage.getItem('wmhs_user'); } catch { /* ignore */ }
     if (!token || !saved) { setLoading(false); return; }
     try { setCurrentUser(JSON.parse(saved)); } catch { clearSession(); setLoading(false); return; }
+    const tokenAtStart = token;
     api.auth.me()
       .then(data => { setCurrentUser(data.user); store(null, data.user); })
-      .catch(() => { clearSession(); setCurrentUser(null); })
+      .catch((err) => {
+        const currentToken = (() => { try { return localStorage.getItem('wmhs_token'); } catch { return null; } })();
+        // If a newer token replaced this stale one (e.g. password change completed
+        // in another request), do not destroy the valid session.
+        if (currentToken && currentToken !== tokenAtStart) return;
+        if ((err && err.message === 'Your session was updated. Please try again.') && currentToken) return;
+        clearSession();
+        setCurrentUser(null);
+      })
       .finally(() => setLoading(false));
   }, []);
 
   // The server told us a password change is required → re-read our profile so the forced screen shows.
   useEffect(() => {
-    const h = () => { refreshUser().catch(() => {}); };
+    const h = () => {
+      refreshUser().catch((err) => {
+        // A stale in-flight request can emit this during password replacement.
+        // Ignore it when a valid token is still present.
+        const token = (() => { try { return localStorage.getItem('wmhs_token'); } catch { return null; } })();
+        if (token) return;
+        clearSession();
+        setCurrentUser(null);
+      });
+    };
     window.addEventListener('wmhs:password-change-required', h);
     return () => window.removeEventListener('wmhs:password-change-required', h);
   }, [refreshUser]);

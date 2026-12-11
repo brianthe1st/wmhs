@@ -2,11 +2,13 @@ const path      = require('path');
 require('dotenv').config();
 require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
-const express   = require('express');
-const helmet    = require('helmet');
-const cors      = require('cors');
-const rateLimit = require('express-rate-limit');
-const fs        = require('fs');
+const express     = require('express');
+const helmet      = require('helmet');
+const cors        = require('cors');
+const compression = require('compression');
+const rateLimit   = require('express-rate-limit');
+const jwt         = require('jsonwebtoken');
+const fs          = require('fs');
 
 const PROD = process.env.NODE_ENV === 'production';
 
@@ -28,7 +30,7 @@ const classroomRouter     = require('./routes/classroom');
 const { getStatus }       = require('./utils/serverTime');
 
 const app  = express();
-const PORT = process.env.PORT || 5000;
+const PORT = process.env.PORT || 4000;
 
 // Behind Render / any reverse proxy, req.ip must be the real client for rate limiting.
 app.set('trust proxy', process.env.TRUST_PROXY === 'false' ? false : (parseInt(process.env.TRUST_PROXY, 10) || 1));
@@ -41,7 +43,7 @@ const allowedOrigins = [
   process.env.RENDER_EXTERNAL_URL,
 ].map(strip).filter(Boolean);
 
-if (!PROD) allowedOrigins.push('http://localhost:3000', 'http://localhost:5000');
+if (!PROD) allowedOrigins.push('http://localhost:3001', 'http://localhost:4000');
 const frontendHosts = allowedOrigins.filter(o => /^https?:\/\//.test(o));
 
 // ── Security headers ─────────────────────────────────────────────────────────
@@ -79,6 +81,16 @@ app.use(cors({
 }));
 
 // ── Body parsing ─────────────────────────────────────────────────────────────
+app.use(compression());
+
+// API responses are user-specific and must not be stored by browsers/proxies.
+app.use('/api', (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Vary', 'Authorization, Origin');
+  next();
+});
+
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
@@ -91,37 +103,77 @@ const RATE_LIMIT_ENABLED = String(process.env.RATE_LIMIT_ENABLED || 'true').toLo
 const limit = (options) => (RATE_LIMIT_ENABLED ? rateLimit(options) : (req, res, next) => next());
 
 const WINDOW = num(process.env.RATE_LIMIT_WINDOW_MINUTES, 15) * 60 * 1000;
+const authUserId = (req) => {
+  try {
+    const h = req.headers.authorization || '';
+    if (!h.startsWith('Bearer ')) return null;
+    const decoded = jwt.verify(h.slice(7), process.env.JWT_SECRET, { algorithms: ['HS256'] });
+    return decoded && decoded.id ? String(decoded.id) : null;
+  } catch {
+    return null;
+  }
+};
 
-// A whole school may share one public IP, so the global limit is generous.
+// Authenticated traffic is limited per user (so one busy classroom on shared Wi-Fi
+// does not consume one IP bucket). Unauthenticated traffic remains IP-limited.
 app.use('/api/', limit({
-  windowMs: WINDOW, limit: num(process.env.RATE_LIMIT_MAX_REQUESTS, 3000),
-  standardHeaders: true, legacyHeaders: false,
-  message: msg('Too many requests. Please try again in a few minutes.'),
-  skip: (req) => req.path === '/health',
+  windowMs: WINDOW,
+  limit: num(process.env.RATE_LIMIT_MAX_REQUESTS_AUTH, 3000),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    const uid = authUserId(req);
+    return uid ? `user:${uid}` : `ip:${req.ip}`;
+  },
+  skip: (req) => req.path === '/health' || !authUserId(req),
+  message: msg('Too many requests. Please wait a few minutes and try again.'),
+}));
+app.use('/api/', limit({
+  windowMs: WINDOW,
+  limit: num(process.env.RATE_LIMIT_MAX_REQUESTS, 1200),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `ip:${req.ip}`,
+  skip: (req) => req.path === '/health' || !!authUserId(req),
+  message: msg('Too many requests from this network. Please wait a few minutes and try again.'),
 }));
 
 // Per (ip + email): stops password guessing without locking out a classroom behind one IP.
 const loginPerAccount = limit({
-  windowMs: 15 * 60 * 1000, limit: num(process.env.LOGIN_RATE_LIMIT_MAX, 10),
-  standardHeaders: true, legacyHeaders: false, skipSuccessfulRequests: true,
-  keyGenerator: (req) => `${req.ip}|${String((req.body && req.body.email) || '').toLowerCase().slice(0, 120)}`,
-  validate: { ip: false },
+  windowMs: 15 * 60 * 1000,
+  limit: num(process.env.LOGIN_RATE_LIMIT_MAX, 10),
+  standardHeaders: true,
+  legacyHeaders: false,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => `login:${req.ip}|${String((req.body && req.body.email) || '').toLowerCase().slice(0, 120)}`,
   message: msg('Too many login attempts for this account. Please wait 15 minutes.'),
 });
 // Per IP: stops one machine spraying thousands of different emails.
 const loginPerIp = limit({
-  windowMs: 15 * 60 * 1000, limit: num(process.env.LOGIN_IP_RATE_LIMIT_MAX, 300),
-  standardHeaders: true, legacyHeaders: false, skipSuccessfulRequests: true,
+  windowMs: 15 * 60 * 1000,
+  limit: num(process.env.LOGIN_IP_RATE_LIMIT_MAX, 300),
+  standardHeaders: true,
+  legacyHeaders: false,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => `login-ip:${req.ip}`,
   message: msg('Too many failed logins from this network. Please wait 15 minutes.'),
 });
 app.use('/api/auth/login', loginPerIp, loginPerAccount);
 app.use('/api/auth/register', limit({
-  windowMs: 60 * 60 * 1000, limit: num(process.env.REGISTER_RATE_LIMIT_MAX, 300),
-  standardHeaders: true, legacyHeaders: false, message: msg('Too many sign-ups from this network. Try again later.'),
+  windowMs: 60 * 60 * 1000,
+  limit: num(process.env.REGISTER_RATE_LIMIT_MAX, 300),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `register:${req.ip}`,
+  message: msg('Too many sign-ups from this network. Try again later.'),
 }));
 app.use('/api/auth/forgot', limit({
-  windowMs: 60 * 60 * 1000, limit: num(process.env.FORGOT_RATE_LIMIT_MAX, 30),
-  standardHeaders: true, legacyHeaders: false, message: msg('Too many requests. Try again later.'),
+  windowMs: 60 * 60 * 1000,
+  limit: num(process.env.FORGOT_RATE_LIMIT_MAX, 30),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `forgot:${req.ip}`,
+  message: msg('Too many requests. Try again later.'),
 }));
 
 // ── API routes ───────────────────────────────────────────────────────────────
@@ -153,16 +205,37 @@ app.use('/api', (req, res) => {
   res.status(404).json({ error: 'Route not found.' });
 });
 
-// ── React frontend (production) ──────────────────────────────────────────────
+// ── React frontend (production) ───────────────────────────────────────────────
 if (PROD) {
   const buildPath = path.join(__dirname, '../../frontend/build');
+  const indexHtml = path.join(buildPath, 'index.html');
   if (fs.existsSync(buildPath)) {
     app.use(express.static(buildPath, {
-      setHeaders: (res, file) => {
-        if (/service-worker\.js$|index\.html$/.test(file)) res.setHeader('Cache-Control', 'no-cache');
+      index: false,
+      fallthrough: true,
+      setHeaders: (res, filePath) => {
+        const rel = filePath.replace(/\\/g, '/');
+        if (/(?:\/service-worker\.js|\/index\.html|\/asset-manifest\.json|\/manifest\.json)$/.test(rel)) {
+          res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        } else if (/\/static\//.test(rel)) {
+          // CRA build emits fingerprinted filenames under /static/.
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        } else {
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+        }
       },
     }));
-    app.get('*', (req, res) => res.sendFile(path.join(buildPath, 'index.html')));
+
+    app.get('*', (req, res) => {
+      // Missing static assets must return a real 404 (not SPA HTML).
+      if (req.path.startsWith('/api/')) return res.status(404).json({ error: 'Route not found.' });
+      const ext = path.extname(req.path);
+      if (ext && ext !== '.html') {
+        return res.status(404).type('text/plain').send('Not found.');
+      }
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      return res.sendFile(indexHtml);
+    });
   } else {
     console.warn('Frontend build not found at', buildPath, '— run "npm run build".');
     app.get('/', (req, res) => res.status(404).send('Frontend build not found. Run "npm run build".'));

@@ -42,6 +42,15 @@ async function request(method, path, body, isFormData = false, signal = null) {
 
   const isAuthCall = path.startsWith('/api/auth/login') || path.startsWith('/api/auth/register') || path.startsWith('/api/auth/forgot');
   if (res.status === 401 && !isAuthCall) {
+    // A stale request (old token) can return 401 after password change/login
+    // has already stored a newer valid token. Never destroy a newer session.
+    const currentToken = getToken();
+    if (currentToken && token && currentToken !== token) {
+      throw new Error('Your session was updated. Please try again.');
+    }
+    if (!currentToken) {
+      throw new Error('Session expired. Please log in again.');
+    }
     clearSession();
     window.location.href = '/';
     throw new Error('Session expired. Please log in again.');

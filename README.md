@@ -25,7 +25,7 @@ createdb wmhs_db
 cd backend && cp .env.example .env     # set DB_*, JWT_SECRET (32+ chars), ADMIN_PASSWORD
 npm install && npm run dev             # or: node src/db/init.js && node src/db/seed.js && node src/server.js
 # 3. frontend (new terminal)
-cd frontend && npm install && npm start   # http://localhost:3000 (proxy → :5000)
+cd frontend && npm install && npm start   # http://localhost:3001 (proxy → :4000)
 ```
 First admin = `ADMIN_EMAIL` / `ADMIN_PASSWORD` from `.env` (you must change it at first sign-in). Join codes are random; read them in **Admin → Classes**.
 
