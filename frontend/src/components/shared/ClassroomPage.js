@@ -160,11 +160,18 @@ export function MyClassroomsPage({ selectedModuleId, setSelectedModuleId, initia
     const teacherDisplay = m.teacher_name || currentUser.name;
 
     return (
-      <button
-        type="button"
+      <div
+        role="button"
+        tabIndex={0}
         key={m.id}
         className="gc-card"
         onClick={() => setSelectedModuleId(m.id)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setSelectedModuleId(m.id);
+          }
+        }}
       >
         <div className="gc-card-banner" style={{ background: bannerFor(m.id) }}>
           <div className="gc-card-banner-top">
@@ -213,7 +220,7 @@ export function MyClassroomsPage({ selectedModuleId, setSelectedModuleId, initia
           </span>
           <span className="gc-card-open">Open →</span>
         </div>
-      </button>
+      </div>
     );
   };
 

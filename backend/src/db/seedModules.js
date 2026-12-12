@@ -1,10 +1,8 @@
 // Run with: npm run db:seed:modules
 // Adds the official NESA/RTB modules to every existing class. Safe to re-run:
 // existing modules are left alone, old guessed names are renamed in place.
-const path = require('path');
-require('dotenv').config();
-require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
-require('dotenv').config({ path: path.resolve(__dirname, '../../../.env') });
+const { loadEnv } = require('../utils/env');
+loadEnv();
 const pool = require('./pool');
 const { seedCurriculumModules } = require('./curriculum');
 

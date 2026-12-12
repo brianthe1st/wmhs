@@ -193,7 +193,7 @@ export function Modal({ title, children, onClose, width = 520 }) {
         <div className="ui-modal-header">
           <h3 className="ui-modal-title" id={titleId}>{title}</h3>
           {onClose && (
-            <button type="button" onClick={onClose} className="ui-modal-close" aria-label="Close dialog">A-</button>
+            <button type="button" onClick={onClose} className="ui-modal-close" aria-label="Close dialog">×</button>
           )}
         </div>
         <div className="ui-modal-body">{children}</div>

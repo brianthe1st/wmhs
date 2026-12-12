@@ -90,6 +90,64 @@ function makeSubmissionKey() {
   });
 }
 
+// Lock background scroll safely on iOS Safari and keep full-screen fixed overlays
+// sized to visualViewport so opening the virtual keyboard does not bounce the page.
+function useMobileOverlayViewport(overlayRef) {
+  useEffect(() => {
+    const body = document.body;
+    const html = document.documentElement;
+    const scrollY = window.scrollY || window.pageYOffset || 0;
+    const prevBodyStyle = {
+      overflow: body.style.overflow,
+      position: body.style.position,
+      top: body.style.top,
+      left: body.style.left,
+      right: body.style.right,
+      width: body.style.width,
+    };
+    const prevHtmlScroll = html.style.scrollBehavior;
+
+    html.style.scrollBehavior = 'auto';
+    body.style.overflow = 'hidden';
+    body.style.position = 'fixed';
+    body.style.top = `-${scrollY}px`;
+    body.style.left = '0';
+    body.style.right = '0';
+    body.style.width = '100%';
+
+    const syncViewport = () => {
+      const el = overlayRef.current;
+      const vv = window.visualViewport;
+      if (!el || !vv) return;
+      el.style.top = `${Math.max(0, vv.offsetTop)}px`;
+      el.style.height = `${vv.height}px`;
+      el.style.bottom = 'auto';
+    };
+
+    syncViewport();
+    const vv = window.visualViewport;
+    if (vv) {
+      vv.addEventListener('resize', syncViewport);
+      vv.addEventListener('scroll', syncViewport);
+    }
+
+    return () => {
+      if (vv) {
+        vv.removeEventListener('resize', syncViewport);
+        vv.removeEventListener('scroll', syncViewport);
+      }
+      body.style.overflow = prevBodyStyle.overflow;
+      body.style.position = prevBodyStyle.position;
+      body.style.top = prevBodyStyle.top;
+      body.style.left = prevBodyStyle.left;
+      body.style.right = prevBodyStyle.right;
+      body.style.width = prevBodyStyle.width;
+      window.scrollTo(0, scrollY);
+      html.style.scrollBehavior = prevHtmlScroll;
+    };
+  }, [overlayRef]);
+}
+
 // ── WORK MODAL (student: multiple choice / written / mixed) ────────────────────
 export function WorkModal({ workItem, onClose }) {
   const { now } = useTime();
@@ -118,6 +176,7 @@ export function WorkModal({ workItem, onClose }) {
   const [err, setErr] = useState('');
   const [online, setOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine !== false);
   const [waiting, setWaiting] = useState(false);
+  const examRef = useRef(null);
   const timerRef = useRef(null);
   const answersRef = useRef({});
   const contentRef = useRef('');
@@ -128,12 +187,7 @@ export function WorkModal({ workItem, onClose }) {
   const attemptKeyRef = useRef(null);
 
   useEffect(() => { expiredRef.current = expired; }, [expired]);
-
-  useEffect(() => {
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => { document.body.style.overflow = prev; };
-  }, []);
+  useMobileOverlayViewport(examRef);
 
   useEffect(() => { answersRef.current = answers; }, [answers]);
 
@@ -359,7 +413,7 @@ export function WorkModal({ workItem, onClose }) {
   ].filter(Boolean).join(' · ');
 
   return (
-    <div className="gc-exam" role="dialog" aria-modal="true" aria-label={workItem.title}>
+    <div ref={examRef} className="gc-exam" role="dialog" aria-modal="true" aria-label={workItem.title}>
       <header className="gc-exam-header">
         <div className="gc-studio-header-left">
           <button type="button" className="gc-studio-close" onClick={onClose} aria-label="Exit assignment">×</button>
@@ -479,15 +533,27 @@ export function WorkModal({ workItem, onClose }) {
             {!expired && reopenNotice && (
               <Notice tone="info">{reopenNotice}</Notice>
             )}
-            {(saveState === 'error' || saveState === 'saved' || !online) && (
-              <div style={{ fontSize: 12, color: saveState === 'error' ? 'var(--danger)' : 'var(--faint)', marginBottom: 12 }}>
-                {saveState === 'error'
-                  ? 'Could not save draft on this device'
-                  : !online
-                    ? 'Offline. Your answers are safe on this device'
-                    : 'Saved on this device'}
-              </div>
-            )}
+            <div
+              aria-live="polite"
+              style={{
+                fontSize: 12,
+                lineHeight: '18px',
+                minHeight: 18,
+                marginBottom: 12,
+                color: saveState === 'error' ? 'var(--danger)' : 'var(--faint)',
+                visibility: (saveState === 'error' || saveState === 'saved' || saveState === 'saving' || !online) ? 'visible' : 'hidden',
+              }}
+            >
+              {saveState === 'error'
+                ? 'Could not save draft on this device'
+                : !online
+                  ? 'Offline. Your answers are safe on this device'
+                  : saveState === 'saving'
+                    ? 'Saving on this device…'
+                    : saveState === 'saved'
+                      ? 'Saved on this device'
+                      : '\u00A0'}
+            </div>
             {waiting && !expired && (
               <div style={{ border: '1px solid var(--line)', borderRadius: 10, padding: '12px 14px', marginBottom: 14, background: 'var(--surface)' }}>
                 <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--navy)' }}>Waiting for connection</div>
@@ -704,6 +770,8 @@ export function QuestionBuilder({ questions, onChange }) {
 
 // ── GOOGLE CLASSROOM-STYLE ASSIGNMENT STUDIO (Create & Edit) ───────────────────
 function WorkStudio({ mode, work = null, modules = [], defaultModuleId = '', classroomLabel = '', onClose, onSaved }) {
+  const studioRef = useRef(null);
+  useMobileOverlayViewport(studioRef);
   const isEdit = mode === 'edit';
   const locked = isEdit && Number(work?.submission_count || 0) > 0;
 
@@ -814,7 +882,7 @@ function WorkStudio({ mode, work = null, modules = [], defaultModuleId = '', cla
   };
 
   return (
-    <div className="gc-studio" role="dialog" aria-modal="true" aria-label={isEdit ? 'Edit Assignment' : 'Create Assignment'}>
+    <div ref={studioRef} className="gc-studio" role="dialog" aria-modal="true" aria-label={isEdit ? 'Edit Assignment' : 'Create Assignment'}>
       <header className="gc-studio-header">
         <div className="gc-studio-header-left">
           <button type="button" className="gc-studio-close" onClick={onClose} aria-label="Close">×</button>

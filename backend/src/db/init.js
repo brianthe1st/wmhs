@@ -1,10 +1,8 @@
 // Run with: npm run db:init
 // Creates all tables, and upgrades an existing database in place. Safe to re-run:
 // every statement is IF NOT EXISTS / ADD COLUMN IF NOT EXISTS, so no data is touched.
-const path = require('path');
-require('dotenv').config();
-require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
-require('dotenv').config({ path: path.resolve(__dirname, '../../../.env') });
+const { loadEnv } = require('../utils/env');
+loadEnv();
 const { Client } = require('pg');
 
 async function ensureDatabaseExists() {

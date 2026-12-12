@@ -1,7 +1,6 @@
 const path      = require('path');
-require('dotenv').config();
-require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
-require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
+const { loadEnv } = require('./utils/env');
+loadEnv();
 const express     = require('express');
 const helmet      = require('helmet');
 const cors        = require('cors');

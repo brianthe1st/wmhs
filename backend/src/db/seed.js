@@ -1,9 +1,7 @@
 // Run AFTER db:init → npm run db:seed.   Safe to re-run.
 // Creates: 9 starter classes (only if there are none) and the first admin (only if there is none).
-const path = require('path');
-require('dotenv').config();
-require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
-require('dotenv').config({ path: path.resolve(__dirname, '../../../.env') });
+const { loadEnv } = require('../utils/env');
+loadEnv();
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const pool   = require('./pool');

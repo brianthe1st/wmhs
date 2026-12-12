@@ -1,7 +1,5 @@
-const path = require('path');
-require('dotenv').config();
-require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
-require('dotenv').config({ path: path.resolve(__dirname, '../../../.env') });
+const { loadEnv } = require('../utils/env');
+loadEnv();
 const { Pool } = require('pg');
 
 const isProd = process.env.NODE_ENV === 'production';
@@ -21,19 +19,44 @@ const poolConfig = connectionString
       password: process.env.DB_PASSWORD || '',
     };
 
-// DB_SSL=false  → no TLS (e.g. database on the same private network)
-// DB_SSL=strict → TLS and verify the certificate (use this if your host gives you a CA)
-// anything else → TLS, certificate not verified (works on most managed hosts)
+function parseUrlMeta(url) {
+  if (!url) return { isNeon: false, sslMode: null };
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    const sslMode = (parsed.searchParams.get('sslmode') || '').toLowerCase() || null;
+    return {
+      isNeon: host === 'neon.tech' || host.endsWith('.neon.tech'),
+      sslMode,
+    };
+  } catch {
+    return { isNeon: false, sslMode: null };
+  }
+}
+
+// DB_SSL=false     → no TLS (local Postgres only; ignored if URL requires SSL such as Neon)
+// DB_SSL=strict    → TLS with certificate verification (recommended; default for Neon)
+// DB_SSL=no-verify → TLS without certificate verification (self-signed managed hosts)
 function sslConfig() {
-  if (!isProd || process.env.DB_SSL === 'false') return false;
-  return { rejectUnauthorized: process.env.DB_SSL === 'strict' };
+  const dbSsl = String(process.env.DB_SSL || '').trim().toLowerCase();
+  const { isNeon, sslMode } = parseUrlMeta(connectionString);
+  const urlRequiresSsl = isNeon || ['require', 'verify-ca', 'verify-full'].includes(sslMode);
+
+  if (dbSsl === 'false' && !urlRequiresSsl) return false;
+  if (dbSsl === 'strict') return { rejectUnauthorized: true };
+  if (dbSsl === 'no-verify') return { rejectUnauthorized: false };
+  if (isNeon || sslMode === 'verify-full' || sslMode === 'verify-ca') {
+    return { rejectUnauthorized: true };
+  }
+  if (isProd || urlRequiresSsl) return { rejectUnauthorized: false };
+  return false;
 }
 
 const pool = new Pool({
   ...poolConfig,
   max: parseInt(process.env.DB_POOL_MAX || '20', 10),
   idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 5000,
+  connectionTimeoutMillis: parseInt(process.env.DB_CONNECT_TIMEOUT_MS || '10000', 10),
   statement_timeout: 15000,          // a runaway query can never hold a connection for long
   ssl: sslConfig(),
 });
