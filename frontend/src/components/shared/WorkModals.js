@@ -14,31 +14,60 @@ export const toUTC = (val) => val ? new Date(val + ':00+02:00').toISOString() : 
 export const toLocalInput = (iso) => iso ? new Date(new Date(iso).getTime() + 2 * 3600 * 1000).toISOString().slice(0, 16) : '';
 
 // ── COUNTDOWN COMPONENT ────────────────────────────────────────────────────────
-export function Countdown({ workItem }) {
+export function Countdown({ workItem, onExpire }) {
   const { serverTime, now } = useTime();
-  if (!serverTime) return null;
+  const firedExpireRef = useRef(false);
+  const onExpireRef = useRef(onExpire);
+  useEffect(() => { onExpireRef.current = onExpire; }, [onExpire]);
 
   const getStatus = () => {
+    if (!serverTime) return null;
     const sNow = now();
     const opens = workItem.open_at ? new Date(workItem.open_at) : null;
     const personalEnd = workItem.attempt_expires_at ? new Date(workItem.attempt_expires_at) : null;
     const closes = workItem.close_at ? new Date(workItem.close_at) : null;
+    const isFixed = Boolean(opens && closes);
 
     if (opens && opens > sNow) {
       return { label: 'Opens in:', target: opens, color: 'var(--warning)' };
     }
-    if (personalEnd && personalEnd > sNow) {
-      return { label: 'Your time left:', target: personalEnd, color: 'var(--danger)' };
+    if (isFixed) {
+      if (closes > sNow) {
+        return { label: 'Closes in:', target: closes, color: 'var(--danger)' };
+      }
+      return { expiredTarget: closes };
     }
-    if (closes && closes > sNow) {
-      return { label: 'Closes in:', target: closes, color: 'var(--danger)' };
+    if (personalEnd) {
+      if (personalEnd > sNow) {
+        return { label: 'Your time left:', target: personalEnd, color: 'var(--danger)' };
+      }
+      return { expiredTarget: personalEnd };
+    }
+    if (closes) {
+      if (closes > sNow) {
+        return { label: 'Closes in:', target: closes, color: 'var(--danger)' };
+      }
+      return { expiredTarget: closes };
     }
     return null;
   };
 
   const status = getStatus();
-  if (!status) {
-    if (workItem.duration_minutes && !workItem.attempt_started_at) {
+  const hasExpired = Boolean(status && status.expiredTarget);
+
+  useEffect(() => {
+    if (hasExpired && !firedExpireRef.current) {
+      firedExpireRef.current = true;
+      if (onExpireRef.current) onExpireRef.current(workItem.id);
+    } else if (!hasExpired) {
+      firedExpireRef.current = false;
+    }
+  }, [hasExpired, workItem.id]);
+
+  if (!serverTime) return null;
+
+  if (!status || hasExpired) {
+    if (!hasExpired && workItem.duration_minutes && !workItem.attempt_started_at && !(workItem.open_at && workItem.close_at)) {
       return (
         <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--blue)', marginTop: 6 }}>
           ⏱ Timer: {workItem.duration_minutes} min once opened
@@ -61,7 +90,7 @@ export function Countdown({ workItem }) {
       <span style={{ fontFamily: 'monospace', background: 'var(--surface)', padding: '2px 6px', borderRadius: 4, border: `1px solid ${status.color}` }}>
         {h.toString().padStart(2, '0')}:{m.toString().padStart(2, '0')}:{s.toString().padStart(2, '0')}
       </span>
-      {workItem.duration_minutes && !workItem.attempt_started_at && (
+      {workItem.duration_minutes && !workItem.attempt_started_at && !(workItem.open_at && workItem.close_at) && (
         <span style={{ color: 'var(--muted)', fontWeight: 500 }}>· {workItem.duration_minutes} min limit</span>
       )}
     </div>
@@ -178,6 +207,12 @@ export function WorkModal({ workItem, onClose }) {
   const [waiting, setWaiting] = useState(false);
   const examRef = useRef(null);
   const timerRef = useRef(null);
+  const draftSyncTimerRef = useRef(null);
+  const serverOffsetRef = useRef(null);
+  const serverDraftRef = useRef(null);
+  const hydratedServerDraftRef = useRef(false);
+  const resultRef = useRef(null);
+  const qsRef = useRef([]);
   const answersRef = useRef({});
   const contentRef = useRef('');
   const fileRef = useRef(null);
@@ -187,19 +222,48 @@ export function WorkModal({ workItem, onClose }) {
   const attemptKeyRef = useRef(null);
 
   useEffect(() => { expiredRef.current = expired; }, [expired]);
+  useEffect(() => { resultRef.current = result; }, [result]);
+  useEffect(() => { qsRef.current = qs; }, [qs]);
   useMobileOverlayViewport(examRef);
 
   useEffect(() => { answersRef.current = answers; }, [answers]);
 
-  const handleAnswer = (id, value) => {
+  const flushServerDraft = (immediate = false) => {
+    if (expiredRef.current || resultRef.current || sendingRef.current) return;
+    if (draftSyncTimerRef.current) {
+      clearTimeout(draftSyncTimerRef.current);
+      draftSyncTimerRef.current = null;
+    }
+    const send = () => {
+      if (expiredRef.current || resultRef.current) return;
+      const payload = qsRef.current.length ? JSON.stringify(answersRef.current) : contentRef.current;
+      api.student.saveDraft(workItem.id, payload).catch(e => {
+        if (/expired|closed|locked/i.test(e.message || '')) {
+          expiredRef.current = true;
+          setExpired(true);
+          setConfirm(false);
+          setTimeLeft(0);
+        }
+      });
+    };
+    if (immediate) send();
+    else draftSyncTimerRef.current = setTimeout(send, 400);
+  };
+
+  const handleAnswer = (id, value, immediateSync = false) => {
     if (expiredRef.current) return;
     answersRef.current = { ...answersRef.current, [id]: value };
     setAnswer(id, value);
+    flushServerDraft(immediateSync);
   };
 
   useEffect(() => {
     api.student.getQuestions(workItem.id)
       .then(d => {
+        if (d.serverTime) {
+          serverOffsetRef.current = new Date(d.serverTime).getTime() - Date.now();
+        }
+        serverDraftRef.current = d.draftContent ?? null;
         setQs(d.questions || []);
         const t = d.timing || null;
         setTiming(t);
@@ -212,7 +276,34 @@ export function WorkModal({ workItem, onClose }) {
         if (/already submitted/i.test(e.message || '')) clearDraft();
         setErr(e.message); setLoading(false);
       });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workItem.id, clearDraft]);
+
+  // Hydrate from server draft if local storage has no saved answers (e.g. page refresh / new device)
+  useEffect(() => {
+    if (loading || hydratedServerDraftRef.current) return;
+    hydratedServerDraftRef.current = true;
+    const serverDraft = serverDraftRef.current;
+    if (!serverDraft) return;
+    if (Object.keys(answersRef.current || {}).length > 0) return;
+
+    if (qs.length > 0) {
+      try {
+        const parsed = JSON.parse(serverDraft);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          for (const [k, v] of Object.entries(parsed)) {
+            answersRef.current = { ...answersRef.current, [k]: v };
+            setAnswer(k, v);
+          }
+        }
+      } catch { /* ignore malformed server draft */ }
+    } else if (typeof serverDraft === 'string' && serverDraft) {
+      answersRef.current = { [LEGACY_ANSWER_KEY]: serverDraft };
+      setAnswer(LEGACY_ANSWER_KEY, serverDraft);
+      setContent(serverDraft);
+      contentRef.current = serverDraft;
+    }
+  }, [loading, qs.length, setAnswer]);
 
   useEffect(() => {
     if (loading || qs.length) return;
@@ -223,6 +314,21 @@ export function WorkModal({ workItem, onClose }) {
       contentRef.current = text;
     }
   }, [answers, loading, qs.length]);
+
+  useEffect(() => {
+    const onHide = () => {
+      if (document.hidden) flushServerDraft(true);
+    };
+    const onUnload = () => flushServerDraft(true);
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', onUnload);
+    return () => {
+      if (draftSyncTimerRef.current) clearTimeout(draftSyncTimerRef.current);
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('pagehide', onUnload);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workItem.id]);
 
   useEffect(() => {
     const goOnline = () => setOnline(true);
@@ -359,18 +465,27 @@ export function WorkModal({ workItem, onClose }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [online]);
 
-  const effectiveExpiresAt = timing?.expiresAt || workItem.close_at || null;
+  const effectiveExpiresAt = timing?.mode === 'fixed'
+    ? (timing?.closeAt || workItem.close_at || null)
+    : (timing?.expiresAt || workItem.close_at || null);
 
   useEffect(() => {
     if (loading || !effectiveExpiresAt || result) {
       if (!effectiveExpiresAt) setTimeLeft(null);
       return undefined;
     }
+    const currentServerNow = () => (serverOffsetRef.current !== null
+      ? new Date(Date.now() + serverOffsetRef.current)
+      : now());
     const tick = () => {
-      const remaining = Math.max(0, Math.floor((new Date(effectiveExpiresAt) - now()) / 1000));
+      const remaining = Math.max(0, Math.ceil((new Date(effectiveExpiresAt).getTime() - currentServerNow().getTime()) / 1000));
       setTimeLeft(remaining);
       if (remaining <= 0) {
         clearInterval(timerRef.current);
+        if (draftSyncTimerRef.current) {
+          clearTimeout(draftSyncTimerRef.current);
+          draftSyncTimerRef.current = null;
+        }
         setExpired(true);
         expiredRef.current = true;
         setConfirm(false);
@@ -425,7 +540,7 @@ export function WorkModal({ workItem, onClose }) {
         </div>
         {(timeLeft !== null || expired) && !result && (
           <div className={`gc-exam-timer${expired || timeLeft < 60 ? ' danger' : ''}`}>
-            <span>{expired ? 'Status' : 'Time left'}</span>
+            <span>{expired ? 'Status' : (timing?.mode === 'fixed' ? 'Closes in' : 'Time left')}</span>
             <strong>{expired ? 'EXPIRED' : fmtTime(timeLeft)}</strong>
           </div>
         )}
@@ -474,9 +589,9 @@ export function WorkModal({ workItem, onClose }) {
                   maxScore={result.max_score}
                   hasOpen={hasWritten}
                   message={
-                    visibility?.showScoreImmediately && result.score !== null
+                    (visibility?.showScoreImmediately && result.score !== null
                       ? 'Your assignment has been recorded and your MCQ score is shown above.'
-                      : 'Your work has been safely recorded and sent to your teacher. You are all set!'
+                      : 'Your work has been safely recorded and sent to your teacher. You are all set!')
                   }
                   onClose={onClose}
                 />
@@ -519,10 +634,10 @@ export function WorkModal({ workItem, onClose }) {
                 <div style={{ fontSize: 22, lineHeight: 1 }} aria-hidden="true">⏳</div>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--danger)' }}>
-                    Time expired — Submit is locked
+                    Time expired — Editing is locked
                   </div>
                   <div style={{ fontSize: 13, color: 'var(--text)', marginTop: 3, lineHeight: 1.45 }}>
-                    Your answers are safely saved on this device even if you close this screen. Wait until your teacher reopens the exam, then come back or tap Check below.
+                    Your saved answers are kept. Waiting for your teacher to reopen this work.
                   </div>
                 </div>
                 <Btn size="sm" variant="secondary" loading={checkingReopen} onClick={() => checkReopened(false)}>
@@ -601,7 +716,7 @@ export function WorkModal({ workItem, onClose }) {
                         style={{ width: '100%', padding: '10px 12px', borderRadius: 8, fontSize: 14, border: '1.5px solid var(--line)', outline: 'none', resize: 'vertical', fontFamily: 'inherit', boxSizing: 'border-box' }} />
                     ) : (q.options || []).map((opt, oi) => (
                       <label key={oi} className={`q-option${answers[q.id] === oi ? ' selected' : ''}`}>
-                        <input type="radio" name={`q-${q.id}`} checked={answers[q.id] === oi} disabled={expired} onChange={() => handleAnswer(q.id, oi)} />
+                        <input type="radio" name={`q-${q.id}`} checked={answers[q.id] === oi} disabled={expired} onChange={() => handleAnswer(q.id, oi, true)} />
                         <span>{opt}</span>
                       </label>
                     ))}
@@ -841,6 +956,25 @@ function WorkStudio({ mode, work = null, modules = [], defaultModuleId = '', cla
     const durationMinutes = form.durationMinutes ? parseInt(form.durationMinutes, 10) : null;
     if (durationMinutes !== null && (isNaN(durationMinutes) || durationMinutes < 1 || durationMinutes > 600)) {
       return setErr('Time limit must be between 1 and 600 minutes.');
+    }
+
+    const hasOpen = Boolean(form.openAt);
+    const hasClose = Boolean(form.closeAt);
+    if (hasOpen && hasClose && durationMinutes !== null) {
+      return setErr('Use either a fixed session (Opens At + Closes At) or a Time Limit — not all three.');
+    }
+    if (hasOpen && hasClose) {
+      const openMs = new Date(toUTC(form.openAt)).getTime();
+      const closeMs = new Date(toUTC(form.closeAt)).getTime();
+      if (closeMs <= openMs) {
+        return setErr('Closing time must be after opening time.');
+      }
+    }
+    if (hasOpen && !hasClose && durationMinutes === null) {
+      return setErr('Opens At needs either Closes At (fixed session) or a Time Limit (individual timer after opening).');
+    }
+    if (hasClose && !hasOpen && durationMinutes === null) {
+      return setErr('Closes At needs a Time Limit. Without a Time Limit, set both Opens At and Closes At.');
     }
 
     setSaving(true);
@@ -1093,7 +1227,11 @@ function WorkStudio({ mode, work = null, modules = [], defaultModuleId = '', cla
                 </div>
               )}
               <p style={{ fontSize: 11.5, color: 'var(--faint)', margin: '8px 0 0', lineHeight: 1.45 }}>
-                Opens At unlocks for everyone together on server time. Time Limit counts down once opened and locks Submit until you reopen it.
+                <strong>Fixed Session:</strong> Opens At + Closes At — everyone shares the same closing deadline.<br />
+                <strong>Open + Limit:</strong> Opens At + Time Limit — each student gets the full limit after opening.<br />
+                <strong>Close + Limit:</strong> Closes At + Time Limit — each student gets the limit, capped by Closes At.<br />
+                <strong>Time Limit only:</strong> each student&apos;s timer starts when they begin.<br />
+                When the deadline is reached the attempt locks; it is never submitted automatically.
               </p>
             </div>
           </div>
@@ -1109,7 +1247,15 @@ export function ReopenWorkModal({ work, onClose, onReopened }) {
   const closePassed = Boolean(work.close_at && new Date(work.close_at) <= sNow);
   const duePassed = Boolean(work.deadline && new Date(work.deadline) <= sNow);
 
-  const [durationMinutes, setDurationMinutes] = useState(() => (work.duration_minutes ? String(work.duration_minutes) : '15'));
+  // Legacy rows may store all three timing fields. They actually run as a fixed
+  // session (open + close), so prefill that valid configuration instead of a
+  // close + limit combination the teacher did not choose.
+  const legacyAllThree = Boolean(work.open_at && work.close_at && work.duration_minutes);
+  const [durationMinutes, setDurationMinutes] = useState(() => (
+    legacyAllThree && !closePassed
+      ? ''
+      : (work.duration_minutes ? String(work.duration_minutes) : '15')
+  ));
   const [closeAt, setCloseAt] = useState(() => (!closePassed && work.close_at ? toLocalInput(work.close_at) : ''));
   const [deadline, setDeadline] = useState(() => (work.deadline ? toLocalInput(work.deadline) : ''));
   const [allowLate, setAllowLate] = useState(() => duePassed || closePassed || Boolean(work.duration_minutes));

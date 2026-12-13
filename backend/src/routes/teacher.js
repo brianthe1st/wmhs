@@ -4,7 +4,8 @@ const pool     = require('../db/pool');
 const { authenticate, requireTeacher } = require('../middleware/auth');
 const { validate, uuidParams, isUuid, paging } = require('../middleware/validate');
 const { materialUpload, runUpload, withFileType, removeStoredFile } = require('../middleware/upload');
-const { now } = require('../utils/serverTime');
+const { now, validateTimingConfig } = require('../utils/serverTime');
+const { lockExpiredAttempts, syncActiveAttemptDeadlines } = require('../utils/submissions');
 const { currentYear } = require('../utils/years');
 const { programmeName, moduleCode } = require('../db/curriculum');
 const { visibleAnnouncement, addReply } = require('../utils/access');
@@ -13,6 +14,13 @@ const { toCSV } = require('../utils/csv');
 const router = express.Router();
 router.use(authenticate, requireTeacher);
 uuidParams(router, 'id', 'workItemId', 'moduleId');
+
+// Empty means "no limit"; 0 and other non-numbers still reach validateTimingConfig
+// so they are rejected instead of silently becoming untimed.
+function parseDurationInput(value) {
+  if (value === null || value === undefined || String(value).trim() === '') return null;
+  return Number(value);
+}
 
 // ── Ownership helpers ─────────────────────────────────────────────────────────
 async function ownsModule(teacherId, moduleId) {
@@ -116,12 +124,13 @@ router.post('/work-items',
       const type = req.body.type || 'assignment';
       const revealAnswers = req.body.revealAnswers !== undefined ? Boolean(req.body.revealAnswers) : true;
       const showScoreImmediately = req.body.showScoreImmediately !== undefined ? Boolean(req.body.showScoreImmediately) : true;
-      const durationMinutes = req.body.durationMinutes ? parseInt(req.body.durationMinutes, 10) : null;
+      const durationMinutes = parseDurationInput(req.body.durationMinutes);
       if (!await ownsModule(req.user.id, moduleId)) {
         return res.status(403).json({ error: 'You do not teach this module.' });
       }
-      if (openAt && closeAt && new Date(closeAt) <= new Date(openAt)) {
-        return res.status(422).json({ error: 'Closing time must be after opening time.' });
+      const timingCheck = validateTimingConfig({ openAt, closeAt, durationMinutes });
+      if (!timingCheck.valid) {
+        return res.status(422).json({ error: timingCheck.error });
       }
       const [{ rows: modRows }, year] = await Promise.all([
         pool.query('SELECT class_id FROM modules WHERE id=$1', [moduleId]),
@@ -167,11 +176,16 @@ router.patch('/work-items/:id',
       const b = req.body;
 
       // Check the resulting window BEFORE saving anything.
-      const { rows: cur } = await pool.query('SELECT open_at, close_at FROM work_items WHERE id=$1', [w.id]);
-      const nextOpen  = 'openAt'  in b ? (b.openAt  || null) : cur[0].open_at;
-      const nextClose = 'closeAt' in b ? (b.closeAt || null) : cur[0].close_at;
-      if (nextOpen && nextClose && new Date(nextClose) <= new Date(nextOpen)) {
-        return res.status(422).json({ error: 'Closing time must be after opening time.' });
+      const touchesTiming = 'openAt' in b || 'closeAt' in b || 'durationMinutes' in b;
+      if (touchesTiming) {
+        const { rows: cur } = await pool.query('SELECT open_at, close_at, duration_minutes FROM work_items WHERE id=$1', [w.id]);
+        const nextOpen     = 'openAt'          in b ? (b.openAt  || null) : cur[0].open_at;
+        const nextClose    = 'closeAt'         in b ? (b.closeAt || null) : cur[0].close_at;
+        const nextDuration = 'durationMinutes' in b ? parseDurationInput(b.durationMinutes) : cur[0].duration_minutes;
+        const timingCheck = validateTimingConfig({ openAt: nextOpen, closeAt: nextClose, durationMinutes: nextDuration });
+        if (!timingCheck.valid) {
+          return res.status(422).json({ error: timingCheck.error });
+        }
       }
 
       const sets = [], vals = [];
@@ -184,7 +198,7 @@ router.patch('/work-items/:id',
       if ('closeAt' in b)                       add('close_at', b.closeAt || null);
       if (b.revealAnswers !== undefined)        add('reveal_answers', Boolean(b.revealAnswers));
       if (b.showScoreImmediately !== undefined) add('show_score_immediately', Boolean(b.showScoreImmediately));
-      if ('durationMinutes' in b)               add('duration_minutes', b.durationMinutes ? parseInt(b.durationMinutes, 10) : null);
+      if ('durationMinutes' in b)               add('duration_minutes', parseDurationInput(b.durationMinutes));
       if (b.maxScore !== undefined && w.type === 'assignment') {
         const { rows: mx } = await pool.query('SELECT MAX(score) AS m FROM submissions WHERE work_item_id=$1', [w.id]);
         if (mx[0].m !== null && Number(mx[0].m) > Number(b.maxScore)) {
@@ -198,6 +212,9 @@ router.patch('/work-items/:id',
       const { rows } = await pool.query(`UPDATE work_items SET ${sets.join(', ')} WHERE id=$${vals.length} RETURNING *`, vals);
       if (b.maxScore !== undefined && w.type === 'assignment') {
         await pool.query('UPDATE submissions SET max_score=$1 WHERE work_item_id=$2', [rows[0].max_score, w.id]);
+      }
+      if ('openAt' in b || 'closeAt' in b || 'durationMinutes' in b) {
+        await syncActiveAttemptDeadlines(w.id);
       }
       res.json({ workItem: rows[0] });
     } catch (err) {
@@ -228,22 +245,30 @@ router.post('/work-items/:id/reopen',
       const b = req.body;
       const serverNow = now();
 
-      // If teacher didn't pass a new closeAt and the old one already expired, clear it so the exam reopens cleanly.
+      const nextDuration = ('durationMinutes' in b)
+        ? parseDurationInput(b.durationMinutes)
+        : cur.duration_minutes;
       let nextClose = 'closeAt' in b ? (b.closeAt || null) : cur.close_at;
-      if (!('closeAt' in b) && nextClose && new Date(nextClose) <= serverNow) {
-        nextClose = null;
-      }
+      // If an older client omits closeAt while the old close has already passed,
+      // treat it as cleared so the work can reopen in individual timing.
+      if (!('closeAt' in b) && nextClose && new Date(nextClose) <= serverNow) nextClose = null;
       if (nextClose && new Date(nextClose) <= serverNow) {
         return res.status(422).json({ error: 'New closing time must be in the future.' });
       }
-      const nextOpen = (cur.open_at && new Date(cur.open_at) > serverNow) ? serverNow : cur.open_at;
-      if (nextOpen && nextClose && new Date(nextClose) <= new Date(nextOpen)) {
-        return res.status(422).json({ error: 'Closing time must be after opening time.' });
-      }
 
-      const nextDuration = ('durationMinutes' in b)
-        ? (b.durationMinutes ? parseInt(b.durationMinutes, 10) : null)
-        : cur.duration_minutes;
+      // Reopening always lets students start now. Combine the teacher's settings
+      // into one of the four supported modes:
+      //   close only          -> fixed session from now until close
+      //   close + time limit  -> individual timer capped by close
+      //   time limit only     -> individual timer
+      //   neither             -> untimed
+      let nextOpen = null;
+      if (nextClose && !nextDuration) nextOpen = serverNow;
+
+      const timingCheck = validateTimingConfig({ openAt: nextOpen, closeAt: nextClose, durationMinutes: nextDuration });
+      if (!timingCheck.valid) {
+        return res.status(422).json({ error: timingCheck.error });
+      }
       const nextDeadline = ('deadline' in b) ? (b.deadline || null) : cur.deadline;
       const allowLate = Boolean(b.allowLate);
 
@@ -383,6 +408,7 @@ router.post('/questions/:workItemId',
 // Lightweight counts for the Grading board — no need to load every submission just to count it.
 router.get('/grading-summary', async (req, res) => {
   try {
+    await lockExpiredAttempts();
     const y = await resolveYear(req);
     const params = [req.user.id];
     let yearClause = '';
@@ -429,6 +455,7 @@ router.get('/submissions', async (req, res) => {
   try {
     const { workItemId, level, stream } = req.query;
     if (workItemId !== undefined && !isUuid(workItemId)) return res.status(400).json({ error: 'Invalid workItemId.' });
+    await lockExpiredAttempts({ workItemId: workItemId || null });
     if (level !== undefined && !/^\d{1,2}$/.test(String(level))) return res.status(400).json({ error: 'Invalid level.' });
     if (stream !== undefined && !/^[A-Za-z0-9]{1,10}$/.test(String(stream))) return res.status(400).json({ error: 'Invalid stream.' });
     const { limit, offset } = paging(req, 300, 1000);

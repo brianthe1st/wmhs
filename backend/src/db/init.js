@@ -256,14 +256,22 @@ async function init() {
 
     await client.query(`
       CREATE TABLE IF NOT EXISTS work_attempts (
-        id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-        work_item_id  UUID NOT NULL REFERENCES work_items(id) ON DELETE CASCADE,
-        student_id    UUID NOT NULL REFERENCES users(id)      ON DELETE CASCADE,
-        reopen_count  INT  NOT NULL DEFAULT 0,
-        started_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        work_item_id     UUID NOT NULL REFERENCES work_items(id) ON DELETE CASCADE,
+        student_id       UUID NOT NULL REFERENCES users(id)      ON DELETE CASCADE,
+        reopen_count     INT  NOT NULL DEFAULT 0,
+        started_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        draft_content    TEXT,
+        draft_updated_at TIMESTAMPTZ,
+        expires_at       TIMESTAMPTZ,
+        expired_at       TIMESTAMPTZ,
         UNIQUE (work_item_id, student_id, reopen_count)
       );
     `);
+    await client.query(`ALTER TABLE work_attempts ADD COLUMN IF NOT EXISTS draft_content TEXT;`);
+    await client.query(`ALTER TABLE work_attempts ADD COLUMN IF NOT EXISTS draft_updated_at TIMESTAMPTZ;`);
+    await client.query(`ALTER TABLE work_attempts ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;`);
+    await client.query(`ALTER TABLE work_attempts ADD COLUMN IF NOT EXISTS expired_at TIMESTAMPTZ;`);
 
     // one work item can now contain multiple-choice AND/OR open-ended questions
     await client.query(`ALTER TABLE questions ADD COLUMN IF NOT EXISTS question_type VARCHAR(10) NOT NULL DEFAULT 'mcq';`);
@@ -365,6 +373,7 @@ async function init() {
     await client.query(`CREATE INDEX IF NOT EXISTS idx_calendar_date    ON calendar_events(event_date);`);
     await client.query(`CREATE INDEX IF NOT EXISTS idx_audit_created    ON audit_log(created_at DESC);`);
     await client.query(`CREATE INDEX IF NOT EXISTS idx_materials_class  ON materials(class_id);`);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_attempts_started ON work_attempts(started_at);`);
 
     await client.query('COMMIT');
     console.log('✅  Database schema is up to date.');

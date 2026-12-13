@@ -2,7 +2,8 @@ const express = require('express');
 const pool = require('../db/pool');
 const { programmeName, moduleCode } = require('../db/curriculum');
 const { currentYear } = require('../utils/years');
-const { computeAttemptExpiresAt } = require('../utils/serverTime');
+const { getTimingMode, computeAttemptExpiresAt } = require('../utils/serverTime');
+const { lockExpiredAttempts } = require('../utils/submissions');
 const { authenticate, requireAny } = require('../middleware/auth');
 
 const router = express.Router();
@@ -89,6 +90,9 @@ router.get('/:moduleId/feed', async (req, res) => {
 
     const year = await currentYear();
     const yearId = year ? year.id : null;
+    if (isStudent) {
+      await lockExpiredAttempts({ studentId: req.user.id });
+    }
 
     const [{ rows: rawWorkItems }, { rows: materials }, { rows: announcements }] = await Promise.all([
       isStudent
@@ -132,7 +136,11 @@ router.get('/:moduleId/feed', async (req, res) => {
 
     const workItems = rawWorkItems.map(w => {
       const exp = isStudent ? computeAttemptExpiresAt(w, w.attempt_started_at) : null;
-      return { ...w, attempt_expires_at: exp ? exp.toISOString() : null };
+      return {
+        ...w,
+        timing_mode: getTimingMode(w),
+        attempt_expires_at: exp ? exp.toISOString() : null,
+      };
     });
 
     const annIds = announcements.map(a => a.id);

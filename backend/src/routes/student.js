@@ -3,7 +3,15 @@ const { body } = require('express-validator');
 const pool     = require('../db/pool');
 const { authenticate, requireStudent } = require('../middleware/auth');
 const { validate, uuidParams, isUuid } = require('../middleware/validate');
-const { now, isLate, isWithinWindow, computeAttemptExpiresAt } = require('../utils/serverTime');
+const { now, isLate, isWithinWindow, getTimingMode, computeAttemptExpiresAt } = require('../utils/serverTime');
+const {
+  MAX_TEXT,
+  SubmissionValidationError,
+  correctAnswersFor,
+  evaluateSubmission,
+  insertSubmission,
+  lockExpiredAttempts,
+} = require('../utils/submissions');
 const { currentYear } = require('../utils/years');
 const { programmeName, moduleCode } = require('../db/curriculum');
 const { visibleAnnouncement, addReply } = require('../utils/access');
@@ -12,36 +20,6 @@ const { submissionUpload, runUpload, withFileType, removeStoredFile } = require(
 const router = express.Router();
 router.use(authenticate, requireStudent);
 uuidParams(router, 'workItemId', 'id');
-
-const MAX_TEXT = 20000;        // characters of typed answer
-const MAX_WORDS = 3000;        // words compared for duplicate detection
-const COMPARE_LAST = 300;      // compare against at most this many earlier submissions
-
-// ── Duplicate detection (bounded, so one huge paste cannot freeze the server) ─
-function wordSet(text) {
-  const words = String(text || '').toLowerCase().split(/\s+/).filter(w => w.length > 2);
-  return new Set(words.length > MAX_WORDS ? words.slice(0, MAX_WORDS) : words);
-}
-function jaccard(sa, sb) {
-  if (sa.size === 0 || sb.size === 0) return 0;
-  const [small, big] = sa.size <= sb.size ? [sa, sb] : [sb, sa];
-  let inter = 0;
-  for (const w of small) if (big.has(w)) inter++;
-  return inter / (sa.size + sb.size - inter);
-}
-
-// Only MCQ-only submissions with reveal_answers enabled get an answer key back for the result screen.
-async function correctAnswersFor(db, workItemId, revealAnswers = true) {
-  if (!revealAnswers) return null;
-  const { rows: qs } = await db.query(
-    `SELECT id, question_type, correct_option FROM questions
-     WHERE work_item_id=$1 ORDER BY order_index`, [workItemId]
-  );
-  if (qs.length === 0 || qs.some(q => q.question_type === 'open')) return null;
-  const key = {};
-  for (const q of qs) key[q.id] = q.correct_option;
-  return key;
-}
 
 // ── GET /api/student/modules (all modules inside the student's class) ─────────
 router.get('/modules', async (req, res) => {
@@ -90,6 +68,7 @@ router.get('/modules', async (req, res) => {
 router.get('/work-items', async (req, res) => {
   try {
     if (!req.user.class_id) return res.json({ workItems: [] });
+    await lockExpiredAttempts({ studentId: req.user.id });
     const year = await currentYear();
     const { rows } = await pool.query(`
       SELECT w.*, m.name AS module_name, m.teacher_id,
@@ -109,7 +88,11 @@ router.get('/work-items', async (req, res) => {
     `, [req.user.class_id, year ? year.id : null, req.user.id]);
     const workItems = rows.map(w => {
       const exp = computeAttemptExpiresAt(w, w.attempt_started_at);
-      return { ...w, attempt_expires_at: exp ? exp.toISOString() : null };
+      return {
+        ...w,
+        timing_mode: getTimingMode(w),
+        attempt_expires_at: exp ? exp.toISOString() : null,
+      };
     });
     res.json({ workItems });
   } catch (err) {
@@ -135,6 +118,8 @@ router.get('/questions/:workItemId', async (req, res) => {
       return res.status(403).json({ error: 'Assignment not open yet' });
     }
 
+    await lockExpiredAttempts({ workItemId: wi.id, studentId: req.user.id });
+
     const { rows: sub } = await pool.query(
       'SELECT id FROM submissions WHERE work_item_id=$1 AND student_id=$2',
       [req.params.workItemId, req.user.id]
@@ -143,33 +128,52 @@ router.get('/questions/:workItemId', async (req, res) => {
 
     const reopenCount = Number(wi.reopen_count) || 0;
     const { rows: existingAttempts } = await pool.query(
-      `SELECT started_at FROM work_attempts
+      `SELECT id, started_at, draft_content, expires_at FROM work_attempts
        WHERE work_item_id=$1 AND student_id=$2 AND reopen_count=$3`,
       [wi.id, req.user.id, reopenCount]
     );
 
-    if (existingAttempts.length === 0 && wi.close_at && serverNow > new Date(wi.close_at)) {
+    if (existingAttempts.length === 0 && wi.close_at && serverNow >= new Date(wi.close_at)) {
       return res.status(403).json({ error: 'Assignment is closed' });
     }
 
-    let startedAt = existingAttempts[0]?.started_at || null;
-    if (!startedAt) {
+    let attempt = existingAttempts[0] || null;
+    if (!attempt) {
+      // A reopen starts a fresh attempt. Carry over the most recent saved draft so
+      // answers are not lost when the student uses another tab/device.
+      let carriedDraft = null;
+      if (reopenCount > 0) {
+        const { rows: prior } = await pool.query(
+          `SELECT draft_content FROM work_attempts
+            WHERE work_item_id=$1 AND student_id=$2 AND reopen_count < $3
+              AND draft_content IS NOT NULL
+            ORDER BY reopen_count DESC LIMIT 1`,
+          [wi.id, req.user.id, reopenCount]
+        );
+        carriedDraft = prior[0]?.draft_content ?? null;
+      }
+      const expiresAt = computeAttemptExpiresAt(wi, serverNow);
       await pool.query(
-        `INSERT INTO work_attempts (work_item_id, student_id, reopen_count, started_at)
-         VALUES ($1,$2,$3,$4)
+        `INSERT INTO work_attempts (work_item_id, student_id, reopen_count, started_at, expires_at, draft_content)
+         VALUES ($1,$2,$3,$4,$5,$6)
          ON CONFLICT (work_item_id, student_id, reopen_count) DO NOTHING`,
-        [wi.id, req.user.id, reopenCount, serverNow]
+        [wi.id, req.user.id, reopenCount, serverNow, expiresAt, carriedDraft]
       );
       const { rows: refreshed } = await pool.query(
-        `SELECT started_at FROM work_attempts
+        `SELECT id, started_at, draft_content, expires_at FROM work_attempts
          WHERE work_item_id=$1 AND student_id=$2 AND reopen_count=$3`,
         [wi.id, req.user.id, reopenCount]
       );
-      startedAt = refreshed[0]?.started_at || serverNow;
+      attempt = refreshed[0] || null;
     }
 
+    const startedAt = attempt?.started_at || serverNow;
     const expiresAt = computeAttemptExpiresAt(wi, startedAt);
-    const expired = Boolean(expiresAt && serverNow > expiresAt);
+    if (attempt && !attempt.expires_at && expiresAt) {
+      await pool.query('UPDATE work_attempts SET expires_at=$1 WHERE id=$2', [expiresAt, attempt.id]);
+    }
+    const draftContent = attempt?.draft_content ?? null;
+    const expired = Boolean(expiresAt && serverNow >= expiresAt);
     const allowLate = Boolean(wi.reopen_marks_late && reopenCount > 0) || isLate(wi.deadline);
 
     // Never send correct_option to students.
@@ -181,7 +185,9 @@ router.get('/questions/:workItemId', async (req, res) => {
     res.json({
       questions: rows,
       serverTime: serverNow.toISOString(),
+      draftContent,
       timing: {
+        mode: getTimingMode(wi),
         openAt: wi.open_at,
         closeAt: wi.close_at,
         deadline: wi.deadline,
@@ -195,6 +201,68 @@ router.get('/questions/:workItemId', async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ error: 'Could not fetch questions.' });
+  }
+});
+
+// ── PUT /api/student/attempts/:workItemId/draft ───────────────────────────────
+// Persists in-progress answers on the server so page refreshes and other tabs
+// keep the draft while strictly rejecting saves after expiration.
+router.put('/attempts/:workItemId/draft', async (req, res) => {
+  try {
+    const content = typeof req.body?.content === 'string' ? req.body.content : '';
+    if (content.length > MAX_TEXT * 6) {
+      return res.status(422).json({ error: 'Draft answer is too large.' });
+    }
+
+    const year = await currentYear();
+    const { rows: wiRows } = await pool.query(
+      `SELECT id, open_at, close_at, duration_minutes, reopen_count, year_id
+       FROM work_items WHERE id=$1 AND class_id=$2`,
+      [req.params.workItemId, req.user.class_id]
+    );
+    if (wiRows.length === 0) return res.status(403).json({ error: 'Not in your class.' });
+    const wi = wiRows[0];
+    if (year && wi.year_id !== year.id) return res.status(403).json({ error: 'This work belongs to a past academic year.' });
+
+    const serverNow = now();
+    if (wi.open_at && serverNow < new Date(wi.open_at)) {
+      return res.status(403).json({ error: 'Assignment not open yet' });
+    }
+
+    const { rows: sub } = await pool.query(
+      'SELECT id FROM submissions WHERE work_item_id=$1 AND student_id=$2',
+      [wi.id, req.user.id]
+    );
+    if (sub.length > 0) return res.status(409).json({ error: 'Already submitted.' });
+
+    const reopenCount = Number(wi.reopen_count) || 0;
+    const { rows: attempts } = await pool.query(
+      `SELECT id, started_at, expires_at FROM work_attempts
+       WHERE work_item_id=$1 AND student_id=$2 AND reopen_count=$3`,
+      [wi.id, req.user.id, reopenCount]
+    );
+    if (attempts.length === 0) {
+      return res.status(404).json({ error: 'Attempt has not started.' });
+    }
+
+    const expiresAt = computeAttemptExpiresAt(wi, attempts[0].started_at);
+    if ((wi.close_at && serverNow >= new Date(wi.close_at)) || (expiresAt && serverNow >= expiresAt)) {
+      await lockExpiredAttempts({ workItemId: wi.id, studentId: req.user.id });
+      return res.status(403).json({ error: 'Time expired. Answers are locked.', expired: true });
+    }
+
+    await pool.query(
+      'UPDATE work_attempts SET draft_content=$1, draft_updated_at=$2, expires_at=COALESCE(expires_at, $4) WHERE id=$3',
+      [content, serverNow, attempts[0].id, expiresAt]
+    );
+    res.json({
+      ok: true,
+      savedAt: serverNow.toISOString(),
+      expiresAt: expiresAt ? expiresAt.toISOString() : null,
+    });
+  } catch (err) {
+    console.error('Draft save error:', err.message);
+    res.status(500).json({ error: 'Could not save draft.' });
   }
 });
 
@@ -274,7 +342,11 @@ router.post('/submissions',
       const window = isWithinWindow(wi.open_at, wi.close_at);
       if (!window.open) {
         await client.query('ROLLBACK'); await discardFile();
-        return res.status(403).json({ error: wi.close_at && serverNow > new Date(wi.close_at) ? 'Time expired. Wait for your teacher to reopen this assignment.' : window.reason });
+        if (wi.close_at && serverNow >= new Date(wi.close_at)) {
+          await lockExpiredAttempts({ workItemId, studentId: req.user.id });
+          return res.status(403).json({ error: 'Time expired. Submissions are closed.' });
+        }
+        return res.status(403).json({ error: window.reason });
       }
       const reopenCount = Number(wi.reopen_count) || 0;
       const { rows: attemptRows } = await client.query(
@@ -283,9 +355,10 @@ router.post('/submissions',
         [workItemId, req.user.id, reopenCount]
       );
       const attemptExpires = computeAttemptExpiresAt(wi, attemptRows[0]?.started_at || null);
-      if (attemptExpires && serverNow > attemptExpires) {
+      if (attemptExpires && serverNow >= attemptExpires) {
         await client.query('ROLLBACK'); await discardFile();
-        return res.status(403).json({ error: 'Time expired. Wait for your teacher to reopen this assignment.' });
+        await lockExpiredAttempts({ workItemId, studentId: req.user.id });
+        return res.status(403).json({ error: 'Time expired. Submissions are closed.' });
       }
 
       const { rows: exist } = await client.query(
@@ -297,103 +370,40 @@ router.post('/submissions',
         return res.status(409).json({ error: 'Already submitted. Submissions are locked.' });
       }
 
-      // ── QUESTIONS (multiple choice + open ended, in any mix) ───────────────
-      const { rows: qs } = await client.query(
-        `SELECT id, question_type, correct_option, points FROM questions
-         WHERE work_item_id=$1 ORDER BY order_index`, [workItemId]
-      );
-      let score = null, maxScore = wi.max_score, gradedBy = null, gradedAt = null;
-      let correctAnswers = null, duplicateFlag = false, dupText = '';
-      const answerRows = [];
-
-      if (qs.length > 0) {
-        let answers;
-        try { answers = JSON.parse(content); } catch { answers = null; }
-        if (!answers || typeof answers !== 'object' || Array.isArray(answers)) {
-          await client.query('ROLLBACK'); await discardFile();
-          return res.status(400).json({ error: 'Answers must be sent as a JSON object.' });
-        }
-        const asIndex = (v) => (Number.isInteger(v) ? v
-          : (typeof v === 'string' && /^\d{1,3}$/.test(v) ? Number(v) : -1));
-        let answered = 0, autoScore = 0, hasOpen = false;
-        const openTexts = [];
-        const key = {};
-        for (const q of qs) {
-          const raw = answers[q.id];
-          if (q.question_type === 'open') {
-            const text = typeof raw === 'string' ? raw.slice(0, MAX_TEXT) : '';
-            if (text.trim()) { answered++; openTexts.push(text); }
-            hasOpen = true;
-            answerRows.push({ questionId: q.id, selectedOption: null, answerText: text, points: 0 });
-          } else {
-            const picked = asIndex(raw);
-            if (picked >= 0) answered++;
-            const right = picked === q.correct_option;
-            if (right) autoScore += q.points;
-            key[q.id] = q.correct_option;
-            answerRows.push({ questionId: q.id, selectedOption: picked >= 0 ? picked : null, answerText: null, points: right ? q.points : 0 });
-          }
-        }
-        if (answered === 0 && !file) {
-          await client.query('ROLLBACK'); await discardFile();
-          return res.status(422).json({ error: 'Answer at least one question or attach a file.' });
-        }
-        dupText = openTexts.join(' ');
-        score = autoScore;
-        maxScore = qs.reduce((a, q) => a + q.points, 0);
-        gradedBy = hasOpen ? 'partial' : 'system';
-        gradedAt = hasOpen ? null : now().toISOString();
-        if (!hasOpen) correctAnswers = key;
-      } else if (!content.trim() && !file) {
+      let evaluation;
+      try {
+        evaluation = await evaluateSubmission(client, wi, content, {
+          hasFile: Boolean(file),
+          allowEmpty: false,
+          evaluatedAt: serverNow,
+        });
+      } catch (valErr) {
         await client.query('ROLLBACK'); await discardFile();
-        return res.status(422).json({ error: 'Write an answer, attach a file, or both.' });
-      } else {
-        dupText = content;
-      }
-
-      // ── DUPLICATE DETECTION (written answers only) ─────────────────────────
-      if (dupText.trim()) {
-        const mine = wordSet(dupText);
-        if (mine.size >= 8) {   // very short answers ("yes", "42") are not meaningful to compare
-          const { rows: others } = await client.query(
-            `SELECT left(content, ${MAX_TEXT}) AS content FROM submissions
-              WHERE work_item_id=$1 AND content <> ''
-              ORDER BY submitted_at DESC LIMIT ${COMPARE_LAST}`,
-            [workItemId]
-          );
-          for (const o of others) {
-            if (jaccard(mine, wordSet(o.content)) > 0.70) { duplicateFlag = true; break; }
-          }
+        if (valErr instanceof SubmissionValidationError) {
+          return res.status(valErr.status).json({ error: valErr.message });
         }
+        throw valErr;
       }
 
-      const { rows } = await client.query(
-        `INSERT INTO submissions
-           (work_item_id, student_id, content, locked, score, max_score, graded_by, graded_at,
-            duplicate_flag, is_late, submitted_at, file_url, file_name, file_type, file_size,
-            submission_key)
-         VALUES ($1,$2,$3,TRUE,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
-         RETURNING id, work_item_id, student_id, content, submitted_at, score, max_score, tag, feedback,
-                   graded_by, graded_at, is_late, file_name, file_type, file_size, locked`,
-        [workItemId, req.user.id, content, score, maxScore, gradedBy, gradedAt, duplicateFlag,
-         isLate(wi.deadline) || Boolean(wi.reopen_marks_late && reopenCount > 0), serverNow,
-         file ? file.fileUrl : null, file ? file.originalname.slice(0, 255) : null,
-         file ? file.fileType : null, file ? file.size : null, submissionKey]
-      );
-      const submissionId = rows[0].id;
-      for (const a of answerRows) {
-        await client.query(
-          `INSERT INTO submission_answers (submission_id, question_id, selected_option, answer_text, points_earned)
-           VALUES ($1,$2,$3,$4,$5)`,
-          [submissionId, a.questionId, a.selectedOption, a.answerText, a.points]
-        );
+      const { inserted, submission: insertedRow } = await insertSubmission(client, {
+        wi,
+        studentId: req.user.id,
+        evaluation,
+        isLateSubmit: isLate(wi.deadline) || Boolean(wi.reopen_marks_late && reopenCount > 0),
+        submittedAt: serverNow,
+        file,
+        submissionKey,
+      });
+      if (!inserted) {
+        await client.query('ROLLBACK'); await discardFile();
+        return res.status(409).json({ error: 'Already submitted. Submissions are locked.' });
       }
       await client.query('COMMIT');
 
       const revealAnswers = wi.reveal_answers !== false;
       const showScoreImmediately = wi.show_score_immediately !== false || revealAnswers;
-      const finalCorrect = revealAnswers ? correctAnswers : null;
-      const { duplicate_flag: _dup, ...safeSub } = rows[0];
+      const finalCorrect = revealAnswers ? evaluation.correctAnswers : null;
+      const { duplicate_flag: _dup, ...safeSub } = insertedRow;
       const subOut = showScoreImmediately ? safeSub : { ...safeSub, score: null };
       res.status(201).json({
         submission: subOut,
@@ -443,6 +453,7 @@ router.post('/submissions',
 // ── GET /api/student/submissions  (own submissions, all years) ────────────────
 router.get('/submissions', async (req, res) => {
   try {
+    await lockExpiredAttempts({ studentId: req.user.id });
     const { rows } = await pool.query(
       `SELECT s.id, s.work_item_id, s.submitted_at,
               CASE WHEN s.graded_by = 'system' AND NOT w.show_score_immediately AND NOT w.reveal_answers
@@ -537,6 +548,7 @@ router.post('/announcements/:id/replies',
 // ── GET /api/student/results  (full transcript: every year, grouped by the app) ─
 router.get('/results', async (req, res) => {
   try {
+    await lockExpiredAttempts({ studentId: req.user.id });
     const { rows } = await pool.query(
       `SELECT s.id,
               CASE WHEN s.graded_by = 'system' AND NOT w.show_score_immediately AND NOT w.reveal_answers

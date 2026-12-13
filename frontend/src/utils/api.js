@@ -199,6 +199,7 @@ export const api = {
     getModules:       ()      => request('GET',  '/api/student/modules'),
     getWorkItems:     ()      => request('GET',  '/api/student/work-items'),
     getQuestions:     (wiId)  => request('GET',  `/api/student/questions/${wiId}`),
+    saveDraft:        (wiId, content) => request('PUT', `/api/student/attempts/${wiId}/draft`, { content }),
     // data = plain object (JSON) or FormData (when a file is attached)
     // signal is optional; the work screen uses it to time out a slow send safely.
     submit:           (data, signal) => (typeof FormData !== 'undefined' && data instanceof FormData)

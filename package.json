@@ -9,6 +9,7 @@
     "build": "npm install --prefix backend && npm install --prefix frontend && npm run build --prefix frontend",
     "start": "node backend/src/db/init.js && node backend/src/db/seed.js && node backend/src/server.js",
     "test:e2e": "node tests/wmhs-e2e.js",
+    "test:timing": "node tests/timing-modes.js",
     "test:load": "node tests/wmhs-load.js"
   },
   "dependencies": {
